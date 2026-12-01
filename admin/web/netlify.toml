@@ -1,0 +1,11 @@
+# GNmail admin dashboard — deploy as its own Netlify site with the base
+# directory set to admin/web (same repo as the main site, separate site).
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+# React Router: every route serves index.html.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

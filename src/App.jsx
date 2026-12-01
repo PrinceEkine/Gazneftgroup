@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { Inbox, Send, FileText, Trash2, AlertCircle, Plus, Settings, LogOut, Clock, ChevronDown, Folder, SendHorizontal, Search, RefreshCw, User, Menu, X, Lock, AtSign, ArrowLeft, Loader2, Sun, Moon, ShieldCheck } from 'lucide-react';
+import { Inbox, Send, FileText, Trash2, AlertCircle, Plus, Settings, LogOut, Clock, ChevronDown, Folder, SendHorizontal, Search, RefreshCw, User, Menu, X, Lock, AtSign, ArrowLeft, Loader2, Sun, Moon, ShieldCheck, ExternalLink } from 'lucide-react';
 import { auth, db } from './lib/firebase';
-import { onAuthStateChanged, signOut, GoogleAuthProvider, signInWithPopup, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail, updateProfile } from 'firebase/auth';
-import { collection, onSnapshot, query, where, doc, setDoc } from 'firebase/firestore';
+import { onAuthStateChanged, signOut, GoogleAuthProvider, signInWithPopup, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail, updateProfile, deleteUser } from 'firebase/auth';
+import { collection, onSnapshot, query, where, doc, setDoc, getDoc, getDocs, writeBatch, deleteDoc } from 'firebase/firestore';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './lib/utils';
 import AccountManager from './components/AccountManager';
+import CommandPalette from './components/CommandPalette';
+import AgeGate from './components/AgeGate';
 import InboxView from './components/InboxView';
 import ComposeModal from './components/ComposeModal';
 import DeliverabilityGuide from './components/DeliverabilityGuide';
@@ -13,6 +15,10 @@ import LandingPage from './components/LandingPage';
 import PrivacyPolicy from './components/PrivacyPolicy';
 import { Logo } from './components/Logo';
 import { classifyListedFolder, customFolderId, fetchAccountFolders, folderLabel, } from './lib/mailFolders';
+// Admin console URL (VITE_ADMIN_URL). The sidebar link only renders when this
+// is set AND the signed-in user's token carries the admin claim — the admin
+// URL is never shown to non-admins or on the public landing page.
+const ADMIN_CONSOLE_URL = import.meta.env.VITE_ADMIN_URL;
 export default function App() {
     const [user, setUser] = useState(null);
     const [accounts, setAccounts] = useState([]);
@@ -31,8 +37,11 @@ export default function App() {
     const [isSidebarOpen, setIsSidebarOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1024);
     const [searchQuery, setSearchQuery] = useState('');
     const [isDarkMode, setIsDarkMode] = useState(true);
+    const [isPaletteOpen, setIsPaletteOpen] = useState(false);
     const [showLanding, setShowLanding] = useState(true);
     const [showPrivacy, setShowPrivacy] = useState(window.location.search.includes('page=privacy'));
+    const [ageGate, setAgeGate] = useState('loading'); // loading | needed | verified
+    const [isAdmin, setIsAdmin] = useState(false);
     useEffect(() => {
         const handlePopState = () => {
             setShowPrivacy(window.location.search.includes('page=privacy'));
@@ -59,6 +68,35 @@ export default function App() {
             document.documentElement.classList.remove('dark');
         }
     }, [isDarkMode]);
+    useEffect(() => {
+        if (!user)
+            return;
+        const onKey = (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+                e.preventDefault();
+                setIsPaletteOpen((v) => !v);
+            }
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [user]);
+    const paletteActions = [
+        { id: 'compose', label: 'Compose new message', keywords: 'write new send', hint: 'C', run: () => setIsComposeOpen(true) },
+        { id: 'inbox', label: 'Go to Inbox', keywords: 'folder mail', run: () => setActiveFolder('inbox') },
+        { id: 'outbox', label: 'Go to Outbox', keywords: 'folder queued scheduled', run: () => setActiveFolder('outbox') },
+        { id: 'sent', label: 'Go to Sent', keywords: 'folder', run: () => setActiveFolder('sent') },
+        { id: 'drafts', label: 'Go to Drafts', keywords: 'folder', run: () => setActiveFolder('drafts') },
+        { id: 'snoozed', label: 'Go to Snoozed', keywords: 'folder later', run: () => setActiveFolder('snoozed') },
+        { id: 'trash', label: 'Go to Trash', keywords: 'folder deleted', run: () => setActiveFolder('trash') },
+        { id: 'spam', label: 'Go to Spam', keywords: 'folder junk', run: () => setActiveFolder('spam') },
+        { id: 'accounts', label: 'Manage accounts', keywords: 'settings mailbox add', run: () => setIsAccountManagerOpen(true) },
+        { id: 'guide', label: 'Open deliverability guide', keywords: 'help spam score', run: () => setIsDeliverabilityGuideOpen(true) },
+        { id: 'theme', label: isDarkMode ? 'Switch to light mode' : 'Switch to dark mode', keywords: 'appearance', run: () => setIsDarkMode((v) => !v) },
+        { id: 'folders', label: 'Reload folders', keywords: 'refresh sync', run: () => setFoldersNonce((n) => n + 1) },
+        { id: 'data', label: 'Download my data', keywords: 'export backup', run: () => handleDownloadData() },
+        { id: 'privacy', label: 'Open privacy policy', keywords: 'legal', run: () => togglePrivacy(true) },
+        { id: 'logout', label: 'Sign out', keywords: 'exit log out', run: () => handleLogout() },
+    ];
     // Auth States
     const [authMode, setAuthMode] = useState('login');
     const [email, setEmail] = useState('');
@@ -71,6 +109,8 @@ export default function App() {
         const unsubscribe = onAuthStateChanged(auth, (user) => {
             setUser(user);
             if (user) {
+                // Custom claims ride inside the ID token — no extra request.
+                user.getIdTokenResult().then((t) => setIsAdmin(t.claims.admin === true)).catch(() => setIsAdmin(false));
                 // Sync user profile to Firestore
                 const userRef = doc(db, 'users', user.uid);
                 setDoc(userRef, {
@@ -80,12 +120,23 @@ export default function App() {
                     photoURL: user.photoURL,
                     updatedAt: new Date().toISOString()
                 }, { merge: true });
+                getDoc(userRef).then((snap) => {
+                    const data = snap.data() || {};
+                    const band = data.ageBand;
+                    const verified = band === 'adult' ||
+                        (band === 'teen' && data.parentalConsent === true);
+                    setAgeGate(verified ? 'verified' : 'needed');
+                }).catch(() => setAgeGate('needed'));
                 // Listen for accounts
                 const accountsRef = collection(db, 'users', user.uid, 'accounts');
                 onSnapshot(accountsRef, (snapshot) => {
                     const accs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
                     setAccounts(accs);
                 });
+            } else {
+                setAgeGate('loading');
+                setAccounts([]);
+                setIsAdmin(false);
             }
         });
         return unsubscribe;
@@ -143,7 +194,7 @@ export default function App() {
             setQueuedCount(0);
             return;
         }
-        const q = query(collection(db, 'users', user.uid, 'drafts'), where('status', '==', 'queued'));
+        const q = query(collection(db, 'users', user.uid, 'drafts'), where('status', 'in', ['queued', 'scheduled']));
         return onSnapshot(q, (snapshot) => {
             const docs = snapshot.docs.map((d) => d.data());
             setQueuedCount(selectedAccountId === 'all'
@@ -191,6 +242,63 @@ export default function App() {
         }
     };
     const handleLogout = () => signOut(auth);
+
+    const handleDownloadData = async () => {
+        try {
+            const userRef = doc(db, 'users', user.uid);
+            const profile = (await getDoc(userRef)).data() || {};
+            const readCollection = async (name) => {
+                const snap = await getDocs(collection(db, 'users', user.uid, name));
+                return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            };
+            const accountsData = (await readCollection('accounts')).map((a) => {
+                const { password, accessToken, refreshToken, ...rest } = a;
+                return { ...rest, hasPassword: !!password, hasOAuthTokens: !!(accessToken || refreshToken) };
+            });
+            const exportData = {
+                exportedAt: new Date().toISOString(),
+                profile,
+                accounts: accountsData,
+                drafts: await readCollection('drafts'),
+                templates: await readCollection('templates'),
+            };
+            const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = 'gnmail-my-data.json';
+            link.click();
+            URL.revokeObjectURL(url);
+        } catch (err) {
+            alert("Couldn't export your data: " + err.message);
+        }
+    };
+
+    const handleDeleteAccount = async () => {
+        if (!confirm("Delete your GNmail account? This permanently erases your profile, linked mailboxes, drafts and templates. Your mail stays with your providers. This cannot be undone.")) return;
+        if (!confirm("Last chance: type OK only if you're sure. Delete everything?")) return;
+        try {
+            const userRef = doc(db, 'users', user.uid);
+            for (const name of ['accounts', 'drafts', 'templates', 'messages']) {
+                const snap = await getDocs(collection(db, 'users', user.uid, name));
+                const batch = writeBatch(db);
+                snap.docs.forEach((d) => batch.delete(d.ref));
+                await batch.commit();
+            }
+            try {
+                await deleteDoc(userRef);
+            } catch { /* profile doc may already be gone */ }
+            try {
+                await deleteUser(user);
+            } catch (err) {
+                alert("Your data is deleted. Please sign in once more and retry to remove the login itself.");
+            }
+            await signOut(auth);
+        } catch (err) {
+            alert("Couldn't delete your account: " + err.message);
+        }
+    };
+
     if (showPrivacy) {
         return <PrivacyPolicy onBack={() => togglePrivacy(false)}/>;
     }
@@ -202,11 +310,11 @@ export default function App() {
                     setShowLanding(false);
                 }} onShowPrivacy={() => togglePrivacy(true)} isDarkMode={isDarkMode} onToggleTheme={() => setIsDarkMode(!isDarkMode)}/>;
         }
-        return (<div className="min-h-screen bg-white dark:bg-slate-950 flex items-center justify-center p-4 relative overflow-hidden transition-colors duration-300">
-        {/* Background Glow */}
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] bg-blue-600/10 blur-[120px] rounded-full pointer-events-none"/>
+        return (<div className="min-h-screen bg-paper dark:bg-coal bg-grain flex items-center justify-center p-4 relative overflow-hidden transition-colors duration-300">
+        <div className="absolute top-0 left-0 right-0 airmail-edge h-2"/>
+        <div className="absolute bottom-0 left-0 right-0 airmail-edge h-2"/>
         
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-8 text-center shadow-2xl relative z-10">
+        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-md w-full bg-white dark:bg-slate-900 border border-stone-900/15 dark:border-slate-800 rounded-2xl p-8 text-center shadow-2xl relative z-10">
           <div className="absolute top-6 right-6">
             <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2 text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors" title={isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}>
               {isDarkMode ? <Sun size={20}/> : <Moon size={20}/>}
@@ -217,12 +325,16 @@ export default function App() {
             <ArrowLeft size={20}/>
           </button>
 
-          <div className="w-20 h-20 rounded-[1.5rem] bg-slate-950 dark:bg-slate-800/50 flex items-center justify-center mx-auto mb-6 shadow-2xl shadow-blue-500/10 border border-slate-200 dark:border-white/5">
+          <div className="w-20 h-20 rounded-2xl bg-stone-900 dark:bg-cream flex items-center justify-center mx-auto mb-6 shadow-xl">
             <Logo className="w-12 h-12"/>
           </div>
           
-          <h1 className="text-4xl font-display text-slate-900 dark:text-white mb-2 uppercase tracking-tight">Gazneftgroups</h1>
-          <p className="text-slate-500 dark:text-slate-400 mb-8 text-sm">Secure, multi-account webmail for power users.</p>
+          <div className="stamp inline-block rotate-2 font-mono text-[9px] font-bold uppercase tracking-[0.25em] text-postal px-3 py-1.5 mb-5">
+            Private post
+          </div>
+
+          <h1 className="text-5xl font-display text-stone-900 dark:text-white mb-2 uppercase tracking-wide">GNmail</h1>
+          <p className="font-mono text-[10px] uppercase tracking-[0.25em] text-stone-500 dark:text-slate-400 mb-8">Every inbox · One desk</p>
 
           <form onSubmit={handleEmailAuth} className="space-y-4 text-left">
             <AnimatePresence mode="wait">
@@ -256,7 +368,7 @@ export default function App() {
                 </div>
               </div>)}
 
-            <button type="submit" disabled={isLoading} className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded-xl transition-all shadow-lg shadow-blue-600/20 flex items-center justify-center gap-2">
+            <button type="submit" disabled={isLoading} className="w-full bg-postal hover:bg-postal-deep text-white font-bold py-3 px-6 rounded-xl transition-all shadow-lg shadow-postal/25 flex items-center justify-center gap-2">
               {isLoading ? <Loader2 className="animate-spin" size={20}/> : (authMode === 'login' ? 'Sign In' : authMode === 'register' ? 'Create Account' : 'Reset Password')}
             </button>
           </form>
@@ -288,6 +400,14 @@ export default function App() {
         </motion.div>
       </div>);
     }
+    if (user && ageGate !== 'verified') {
+        if (ageGate === 'loading') {
+            return (<div className="min-h-screen bg-white dark:bg-slate-950 flex items-center justify-center">
+        <Loader2 className="animate-spin text-blue-600" size={32}/>
+      </div>);
+        }
+        return <AgeGate user={user} onVerified={() => setAgeGate('verified')} onSignedOut={handleLogout}/>;
+    }
     return (<div className="flex h-screen bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-200 overflow-hidden transition-colors duration-300">
       {/* Sidebar */}
       <AnimatePresence mode="wait">
@@ -302,7 +422,10 @@ export default function App() {
                 <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-slate-900 dark:bg-white/5 border border-slate-200 dark:border-white/10 shadow-lg shadow-blue-500/10">
                   <Logo className="w-6 h-6"/>
                 </div>
-                <span className="font-display text-xl tracking-tight uppercase text-slate-900 dark:text-white">GNmail</span>
+                <span className="leading-none">
+                  <span className="font-display text-xl tracking-tight uppercase text-slate-900 dark:text-white block">GNmail</span>
+                  <span className="block font-mono text-[8px] uppercase tracking-[0.3em] text-slate-400 dark:text-slate-500 mt-1">Private post</span>
+                </span>
               </div>
               <button onClick={() => setIsSidebarOpen(false)} className="lg:hidden text-slate-400 hover:text-slate-600 dark:hover:text-white">
                 <X size={20}/>
@@ -347,6 +470,15 @@ export default function App() {
 
               <div className="mt-8 px-4 py-2 text-xs font-semibold text-slate-500 uppercase tracking-wider">Deliverability</div>
               <NavItem icon={<ShieldCheck size={18} className="text-blue-500"/>} label="Deliverability Guide" onClick={() => setIsDeliverabilityGuideOpen(true)}/>
+              {isAdmin && ADMIN_CONSOLE_URL && (<>
+                <div className="mt-8 px-4 py-2 text-xs font-semibold text-slate-500 uppercase tracking-wider">Administration</div>
+                <a href={ADMIN_CONSOLE_URL} target="_blank" rel="noreferrer" className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm font-medium transition-all group text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-900 hover:text-slate-900 dark:hover:text-slate-200">
+                  <span className="transition-colors flex-none text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300">
+                    <ExternalLink size={18}/>
+                  </span>
+                  <span className="flex-1 text-left truncate">Admin Console</span>
+                </a>
+              </>)}
 
               <div className="mt-8 px-4 py-2 text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center justify-between">
                 <span>Accounts ({accounts.length}/20)</span>
@@ -365,8 +497,16 @@ export default function App() {
                   <p className="text-sm font-medium text-slate-900 dark:text-white truncate">{user.displayName}</p>
                   <p className="text-xs text-slate-500 truncate">{user.email}</p>
                 </div>
-                <button onClick={handleLogout} className="text-slate-500 hover:text-red-500 transition-colors">
+                <button onClick={handleLogout} className="text-slate-500 hover:text-red-500 transition-colors" title="Sign out">
                   <LogOut size={18}/>
+                </button>
+              </div>
+              <div className="flex items-center gap-2 px-2 pb-1">
+                <button onClick={handleDownloadData} className="flex-1 text-[10px] font-bold uppercase tracking-wider text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 border border-slate-200 dark:border-slate-800 hover:border-blue-500/50 rounded-lg py-2 transition-all" title="Download a copy of your data (NDPA access right)">
+                  My data
+                </button>
+                <button onClick={handleDeleteAccount} className="flex-1 text-[10px] font-bold uppercase tracking-wider text-slate-500 hover:text-red-500 border border-slate-200 dark:border-slate-800 hover:border-red-500/50 rounded-lg py-2 transition-all" title="Delete your account and all data (NDPA erasure right)">
+                  Delete account
                 </button>
               </div>
             </div>
@@ -383,7 +523,10 @@ export default function App() {
               </button>)}
             <div className="relative w-full sm:w-72 lg:w-96">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18}/>
-              <input type="text" placeholder="Search messages..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-full py-2 pl-10 pr-4 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-all"/>
+              <input type="text" placeholder="Search messages..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-full py-2 pl-10 pr-16 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-all"/>
+              <button onClick={() => setIsPaletteOpen(true)} title="Command palette (Ctrl+K)" className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-slate-400 rounded-md px-1.5 py-0.5 transition-colors">
+                ⌃K
+              </button>
             </div>
           </div>
           <div className="flex items-center gap-1 sm:gap-3 flex-none">
@@ -415,6 +558,7 @@ export default function App() {
                 setDraftToEdit(undefined);
             }} user={user} initialDraft={draftToEdit}/>)}
         {isDeliverabilityGuideOpen && (<DeliverabilityGuide onClose={() => setIsDeliverabilityGuideOpen(false)}/>)}
+        {isPaletteOpen && (<CommandPalette open={isPaletteOpen} onClose={() => setIsPaletteOpen(false)} actions={paletteActions}/>)}
       </AnimatePresence>
     </div>);
 }

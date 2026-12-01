@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Mail, Star, Paperclip, Clock, ChevronRight, Inbox, Trash2, RefreshCw, Sparkles, AlertCircle, ArrowDown, Send, FileText, MailOpen, X, Sun, ArrowRight, Save } from 'lucide-react';
+import { Mail, Star, Paperclip, Clock, ChevronRight, Inbox, Trash2, RefreshCw, Sparkles, AlertCircle, ArrowDown, Send, FileText, MailOpen, X, Sun, ArrowRight, Save, BellOff } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format } from 'date-fns';
 import { cn } from '../lib/utils';
-import { summarizeEmail, detectPriority, generateSmartReplies } from '../services/geminiService';
+import { summarizeEmail, detectPriority, generateSmartReplies } from '../services/aiService';
 import { collection, query, where, onSnapshot, addDoc, doc, deleteDoc, updateDoc } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
 import { ImportDraftModal } from './DraftShareDialog';
@@ -43,8 +43,8 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
             : query(draftsRef, where('accountId', '==', accountId));
         const unsubscribe = onSnapshot(q, (snapshot) => {
             const drafts = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-            setFirestoreDrafts(drafts.filter((d) => d.status !== 'queued'));
-            setQueuedDrafts(drafts.filter((d) => d.status === 'queued'));
+            setFirestoreDrafts(drafts.filter((d) => d.status !== 'queued' && d.status !== 'scheduled'));
+            setQueuedDrafts(drafts.filter((d) => d.status === 'queued' || d.status === 'scheduled'));
         });
         return unsubscribe;
     }, [accountId, folder]);
@@ -94,7 +94,8 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
                     ...msg,
                     body: data.body,
                     snippet: data.snippet,
-                    attachments: data.attachments
+                    attachments: data.attachments,
+                    unsubscribe: data.unsubscribe ?? null
                 };
                 // Update in messages list
                 setMessages(prev => prev.map(m => m.id === msg.id ? updatedMsg : m));
@@ -435,6 +436,20 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
             setRetryingId(null);
         }
     };
+    const handleCancelScheduled = async (draft) => {
+        if (!auth.currentUser)
+            return;
+        try {
+            await updateDoc(doc(db, 'users', auth.currentUser.uid, 'drafts', draft.id), {
+                status: 'draft',
+                scheduledAt: null,
+                updatedAt: new Date().toISOString(),
+            });
+        }
+        catch (err) {
+            console.error("Failed to cancel scheduled send", err);
+        }
+    };
     const filteredMessages = messages.filter(m => {
         const matchesSearch = m.subject.toLowerCase().includes(searchQuery.toLowerCase()) ||
             m.from.toLowerCase().includes(searchQuery.toLowerCase());
@@ -468,10 +483,10 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
             id: d.id,
             accountId: d.accountId,
             subject: d.subject || '(No Subject)',
-            from: d.to ? `To: ${d.to}` : 'Queued message',
+            from: d.status === 'scheduled' ? `Scheduled · ${new Date(d.scheduledAt).toLocaleString()}` : (d.to ? `To: ${d.to}` : 'Queued message'),
             to: d.to,
             date: d.updatedAt,
-            snippet: d.sendError || 'Waiting to send…',
+            snippet: d.status === 'scheduled' ? (d.to ? `To: ${d.to}` : '') : (d.sendError || 'Waiting to send…'),
             body: d.body,
             isRead: true,
             folder: 'outbox',
@@ -556,12 +571,20 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
                       {msg.subject}
                     </p>
                     <div className="flex items-center gap-1 flex-none">
-                      {msg.isQueuedDraft && (<button onClick={(e) => {
+                      {msg.isQueuedDraft && (<>
+                        <button onClick={(e) => {
                         e.stopPropagation();
                         handleRetryQueued(msg.draftData);
                     }} disabled={retryingId === msg.id} className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition-all disabled:opacity-50" title="Send now">
                           {retryingId === msg.id ? <RefreshCw size={14} className="animate-spin"/> : <Send size={14}/>}
-                        </button>)}
+                        </button>
+                        {msg.draftData?.status === 'scheduled' && (<button onClick={(e) => {
+                            e.stopPropagation();
+                            handleCancelScheduled(msg.draftData);
+                        }} className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-amber-500 transition-all" title="Cancel scheduled send">
+                              <X size={14}/>
+                            </button>)}
+                      </>)}
                       {!msg.isQueuedDraft && (<>
                           <button onClick={(e) => {
                         e.stopPropagation();
@@ -632,6 +655,15 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
                 <button onClick={() => setShowSnoozeModal(selectedMessage.id)} className="p-2 text-slate-500 dark:text-slate-400 hover:text-yellow-600 dark:hover:text-yellow-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-all" title="Snooze">
                   <Clock size={18}/>
                 </button>
+                {selectedMessage.unsubscribe && (<button onClick={() => {
+                    const u = selectedMessage.unsubscribe;
+                    if (u.url)
+                        window.open(u.url, '_blank', 'noopener,noreferrer');
+                    else if (u.mailto)
+                        window.location.href = u.mailto;
+                }} className="p-2 text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-all" title={selectedMessage.unsubscribe.url ? "Unsubscribe (opens the sender's page)" : "Unsubscribe (opens your email app)"}>
+                  <BellOff size={18}/>
+                </button>)}
                 <button className="p-2 text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-all">
                   <Star size={18}/>
                 </button>
@@ -700,6 +732,9 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
           </>) : (<div className="text-center space-y-4">
             <div className="w-20 h-20 bg-slate-100 dark:bg-slate-900 rounded-full flex items-center justify-center mx-auto border border-slate-200 dark:border-slate-800">
               <Mail size={32} className="text-slate-400 dark:text-slate-700"/>
+            </div>
+            <div className="stamp inline-block -rotate-2 font-mono text-[9px] font-bold uppercase tracking-[0.25em] text-stone-400 dark:text-slate-500 px-3 py-1.5">
+              Nothing on the desk
             </div>
             <p className="text-lg font-medium text-slate-400 dark:text-slate-500">Select a message to read</p>
           </div>)}

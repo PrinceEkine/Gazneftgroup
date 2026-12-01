@@ -2,14 +2,18 @@ import { auth } from "./firebase";
 
 /**
  * Thin fetch wrapper: attaches the signed-in admin's ID token and normalizes
- * errors. The API base defaults to same-origin (/api is proxied in dev).
+ * errors. The API base comes from VITE_ADMIN_API_URL in production; when it
+ * is empty (local dev) requests stay same-origin, where vite.config.js
+ * proxies /api to the admin API on :4000.
  */
+const API_BASE = (import.meta.env.VITE_ADMIN_API_URL ?? "").replace(/\/$/, "");
+
 async function request(path, init = {}) {
   const user = auth.currentUser;
   if (!user) throw new Error("Not signed in");
   const token = await user.getIdToken();
 
-  const response = await fetch(path, {
+  const response = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
@@ -39,4 +43,8 @@ export const api = {
     request(`/api/users/${uid}/admin`, { method: "POST", body: JSON.stringify({ admin }) }),
   deleteUser: (uid) => request(`/api/users/${uid}`, { method: "DELETE" }),
   metrics: () => request(`/api/metrics`),
+  provisionGnmail: (uid, handle) =>
+    request(`/api/provision/gnmail`, { method: "POST", body: JSON.stringify({ uid, handle }) }),
+  deprovisionGnmail: (handle) =>
+    request(`/api/provision/gnmail/${encodeURIComponent(handle)}`, { method: "DELETE" }),
 };

@@ -19,6 +19,9 @@ export default function AccountManager({ accounts, onClose, user }) {
     const [testResult, setTestResult] = useState(null);
     const [status, setStatus] = useState(null);
     const [confirmDelete, setConfirmDelete] = useState(null);
+    // Which OAuth providers the server is configured for. Fail open: if the
+    // probe is unreachable, both buttons stay enabled (current behavior).
+    const [oauthStatus, setOauthStatus] = useState({ google: true, microsoft: true });
     useEffect(() => {
         const handleMessage = (event) => {
             if (event.data?.type === 'GOOGLE_AUTH_SUCCESS') {
@@ -31,6 +34,13 @@ export default function AccountManager({ accounts, onClose, user }) {
             }
         };
         window.addEventListener('message', handleMessage);
+        fetch('/api/auth/status')
+            .then((r) => (r.ok ? r.json() : null))
+            .then((s) => {
+            if (s)
+                setOauthStatus({ google: s.google !== false, microsoft: s.microsoft !== false });
+        })
+            .catch(() => { });
         return () => window.removeEventListener('message', handleMessage);
     }, []);
     const handleGoogleAuthSuccess = async (tokens, userInfo) => {
@@ -288,16 +298,22 @@ export default function AccountManager({ accounts, onClose, user }) {
         <div className="flex-1 overflow-y-auto p-6 space-y-6 custom-scrollbar">
           {!isAdding ? (<>
               <div className="grid grid-cols-1 gap-4">
-                <button onClick={connectWithGoogle} disabled={isSaving} className="bg-white dark:bg-slate-50 hover:bg-slate-100 dark:hover:bg-slate-200 text-slate-900 font-bold py-3 px-6 rounded-xl flex items-center justify-center gap-3 transition-all shadow-lg shadow-slate-200 dark:shadow-white/5 border border-slate-200 dark:border-transparent disabled:opacity-50">
+                <button onClick={connectWithGoogle} disabled={isSaving || !oauthStatus.google} title={!oauthStatus.google ? "Google sign-in isn't configured on this server" : undefined} className="bg-white dark:bg-slate-50 hover:bg-slate-100 dark:hover:bg-slate-200 text-slate-900 font-bold py-3 px-6 rounded-xl flex items-center justify-center gap-3 transition-all shadow-lg shadow-slate-200 dark:shadow-white/5 border border-slate-200 dark:border-transparent disabled:opacity-50">
                   {isSaving ? <RefreshCw className="animate-spin text-blue-500" size={20}/> : <Chrome size={20} className="text-blue-500"/>}
                   {isSaving ? "Connecting..." : "Connect with Google"}
                 </button>
 
-                <button onClick={connectWithMicrosoft} disabled={isSaving} className="bg-[#00a1f1] hover:bg-[#008ad0] text-white font-bold py-3 px-6 rounded-xl flex items-center justify-center gap-3 transition-all shadow-lg shadow-[#00a1f1]/20 disabled:opacity-50">
+                <button onClick={connectWithMicrosoft} disabled={isSaving || !oauthStatus.microsoft} title={!oauthStatus.microsoft ? "Microsoft sign-in isn't configured on this server" : undefined} className="bg-[#00a1f1] hover:bg-[#008ad0] text-white font-bold py-3 px-6 rounded-xl flex items-center justify-center gap-3 transition-all shadow-lg shadow-[#00a1f1]/20 disabled:opacity-50">
                   {isSaving ? <RefreshCw className="animate-spin text-white" size={20}/> : <Mail size={20} className="text-white"/>}
                   {isSaving ? "Connecting..." : "Connect with Microsoft"}
                 </button>
 
+                {!oauthStatus.microsoft && (<div className="bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-800/50 p-3 rounded-lg flex items-start gap-3">
+                  <AlertCircle size={16} className="text-amber-600 dark:text-amber-400 mt-0.5 shrink-0"/>
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
+                    <b>Microsoft sign-in isn't set up on this server yet.</b> Connect Gmail instead, or add your Outlook mailbox manually below.
+                  </p>
+                </div>)}
                 <div className="bg-blue-50 dark:bg-blue-900/10 border border-blue-100 dark:border-blue-800/50 p-3 rounded-lg flex items-start gap-3 mt-2">
                   <Shield size={16} className="text-blue-600 dark:text-blue-400 mt-0.5 shrink-0"/>
                   <p className="text-[11px] text-blue-700 dark:text-blue-300 leading-relaxed">

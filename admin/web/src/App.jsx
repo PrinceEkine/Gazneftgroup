@@ -1,5 +1,5 @@
 import { onIdTokenChanged, signOut } from "firebase/auth";
-import { LayoutDashboard, LogOut, Users } from "lucide-react";
+import { ExternalLink, LayoutDashboard, LogOut, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { auth } from "./lib/firebase";
@@ -92,6 +92,14 @@ function Sidebar({ email }) {
           <Users size={16} /> Users
         </Link>
       </nav>
+      <a
+        href={import.meta.env.VITE_GNMAIL_URL ?? "https://gazneftgroup.netlify.app"}
+        target="_blank"
+        rel="noreferrer"
+        className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-200"
+      >
+        <ExternalLink size={16} /> Back to GNmail
+      </a>
       <button
         onClick={() => signOut(auth)}
         className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-200"

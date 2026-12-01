@@ -29,6 +29,16 @@ app.use(
   })
 );
 
+// Netlify Functions mount: the site serves this API at /admin-api/* (see
+// netlify/functions/admin.js + root netlify.toml). Strip that prefix so the
+// /api/* routes below match. Local dev is unaffected (no prefix there).
+app.use((req, _res, next) => {
+  if (req.url === "/admin-api" || req.url.startsWith("/admin-api/")) {
+    req.url = req.url.slice("/admin-api".length) || "/";
+  }
+  next();
+});
+
 app.get("/healthz", (_req, res) => res.json({ ok: true }));
 
 // Everything below requires a verified Firebase ID token with admin=true.
@@ -43,6 +53,11 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: "Internal error" });
 });
 
-app.listen(PORT, () => {
-  console.log(`GNmail admin API listening on :${PORT}`);
-});
+export { app };
+// In a serverless runtime there is no port to listen on — the platform
+// invokes the exported app per request (see netlify/functions/admin.js).
+if (!process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  app.listen(PORT, () => {
+    console.log(`GNmail admin API listening on :${PORT}`);
+  });
+}

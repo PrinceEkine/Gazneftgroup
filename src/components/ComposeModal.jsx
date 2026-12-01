@@ -1,12 +1,12 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { X, Send, Paperclip, Image, Smile, MoreHorizontal, Trash2, ChevronDown, FileText, Save, Loader2, Mail, Share2, ShieldCheck, AlertTriangle, CheckCircle2, Bold, Italic, Underline, List, ListOrdered, Link as LinkIcon, Code } from 'lucide-react';
+import { X, Send, Paperclip, Image, Smile, MoreHorizontal, Trash2, ChevronDown, FileText, Save, Loader2, Mail, Share2, ShieldCheck, AlertTriangle, CheckCircle2, Bold, Italic, Underline, List, ListOrdered, Link as LinkIcon, Code, Sparkles, Clock } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from '../lib/utils';
 import { collection, addDoc, setDoc, doc, deleteDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import TemplateSelector from './TemplateSelector';
 import { ShareDraftPopover } from './DraftShareDialog';
-import { GoogleGenAI } from "@google/genai";
+import { assistEmail, checkDeliverability } from '../services/aiService';
 export default function ComposeModal({ accounts, onClose, user, initialDraft }) {
     const [selectedAccountId, setSelectedAccountId] = useState(initialDraft?.accountId || accounts[0]?.id || '');
     const [to, setTo] = useState(initialDraft?.to || '');
@@ -21,6 +21,17 @@ export default function ComposeModal({ accounts, onClose, user, initialDraft }) 
     const [analysis, setAnalysis] = useState(null);
     const [showTemplateSelector, setShowTemplateSelector] = useState(false);
     const [showSharePopover, setShowSharePopover] = useState(false);
+    const [showAssistPopover, setShowAssistPopover] = useState(false);
+    const [assistInstruction, setAssistInstruction] = useState('');
+    const [isAssisting, setIsAssisting] = useState(false);
+    const [showSchedulePopover, setShowSchedulePopover] = useState(false);
+    const [scheduledAt, setScheduledAt] = useState(() => {
+        const d = new Date();
+        d.setDate(d.getDate() + 1);
+        d.setHours(9, 0, 0, 0);
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    });
     const [status, setStatus] = useState(null);
     const [isHtmlMode, setIsHtmlMode] = useState(false);
     const [draftId, setDraftId] = useState(initialDraft?.id || null);
@@ -99,38 +110,7 @@ export default function ComposeModal({ accounts, onClose, user, initialDraft }) 
         setIsAnalyzing(true);
         setAnalysis(null);
         try {
-            const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-            const prompt = `
-        Analyze the following email for deliverability and spam risk. 
-        Provide a score from 0 to 100 (where 100 is perfectly safe) and specific suggestions to improve it.
-        Focus on:
-        - Spammy keywords (e.g., "urgent", "free", "winner", "guaranteed")
-        - Excessive capitalization or punctuation
-        - Suspicious links or formatting
-        - Overall tone and professionality
-
-        Subject: ${subject}
-        Body (HTML): ${body}
-
-        Return the result in JSON format:
-        {
-          "score": number,
-          "riskLevel": "Low" | "Medium" | "High",
-          "suggestions": string[],
-          "spammyWordsFound": string[]
-        }
-      `;
-            const response = await ai.models.generateContent({
-                model: "gemini-3-flash-preview",
-                contents: prompt,
-                config: {
-                    responseMimeType: "application/json"
-                }
-            });
-            const text = response.text;
-            if (!text)
-                throw new Error("No response from AI");
-            const data = JSON.parse(text);
+            const data = await checkDeliverability(subject, body);
             setAnalysis(data);
         }
         catch (error) {
@@ -138,6 +118,87 @@ export default function ComposeModal({ accounts, onClose, user, initialDraft }) 
         }
         finally {
             setIsAnalyzing(false);
+        }
+    };
+    const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const applyAssistantText = (text) => {
+        const html = text.split('\n').map((line) => line.trim() ? `<p>${escapeHtml(line.trim())}</p>` : '').join('') || '<p><br></p>';
+        setBody(html);
+        if (editorRef.current)
+            editorRef.current.innerHTML = html;
+    };
+    const handleAssist = async (task) => {
+        const plainBody = body.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (!subject.trim() && !plainBody && !assistInstruction.trim()) {
+            setStatus({ type: 'error', message: "Write some notes first, or tell the assistant what to write." });
+            return;
+        }
+        setIsAssisting(true);
+        setStatus(null);
+        try {
+            const text = await assistEmail(task, { subject, body: plainBody, instruction: assistInstruction });
+            if (!text)
+                throw new Error("No response from AI");
+            applyAssistantText(text);
+            setShowAssistPopover(false);
+            setStatus({ type: 'success', message: "Draft updated by the assistant." });
+            setTimeout(() => setStatus(null), 3000);
+        }
+        catch (error) {
+            setStatus({ type: 'error', message: "Assistant failed: " + error.message });
+        }
+        finally {
+            setIsAssisting(false);
+        }
+    };
+    const handleScheduleSend = async () => {
+        if (!selectedAccount) {
+            setStatus({ type: 'error', message: "Please select an account to send from." });
+            return;
+        }
+        const finalRecipients = to.split(',').map(r => r.trim()).filter(r => r.length > 0);
+        if (finalRecipients.length === 0) {
+            setStatus({ type: 'error', message: "Please add at least one recipient." });
+            return;
+        }
+        if (!subject.trim() || !body.trim() || body === '<br>') {
+            setStatus({ type: 'error', message: "Subject and body are required to schedule." });
+            return;
+        }
+        if (attachments.length > 0) {
+            setStatus({ type: 'error', message: "Scheduled mail can't carry attachments yet — send now to include them." });
+            return;
+        }
+        const when = new Date(scheduledAt);
+        if (isNaN(when.getTime()) || when.getTime() <= Date.now() + 60000) {
+            setStatus({ type: 'error', message: "Pick a time at least a minute in the future." });
+            return;
+        }
+        try {
+            const scheduledData = {
+                accountId: selectedAccountId,
+                to: finalRecipients.join(', '),
+                replyTo,
+                subject,
+                body,
+                updatedAt: new Date().toISOString(),
+                userId: user.uid,
+                type: 'draft',
+                status: 'scheduled',
+                scheduledAt: when.toISOString(),
+            };
+            if (draftId) {
+                await setDoc(doc(db, 'users', user.uid, 'drafts', draftId), scheduledData, { merge: true });
+            }
+            else {
+                const docRef = await addDoc(collection(db, 'users', user.uid, 'drafts'), { ...scheduledData, createdAt: new Date().toISOString() });
+                setDraftId(docRef.id);
+            }
+            setStatus({ type: 'success', message: `Scheduled for ${when.toLocaleString()}.` });
+            setTimeout(onClose, 2000);
+        }
+        catch (error) {
+            setStatus({ type: 'error', message: "Couldn't schedule: " + error.message });
         }
     };
     const handleFileChange = (e) => {
@@ -536,8 +597,29 @@ export default function ComposeModal({ accounts, onClose, user, initialDraft }) 
                   <button type="button" onClick={handleDeliverabilityCheck} disabled={isAnalyzing} className={cn("p-2 rounded-lg transition-all", analysis ? "bg-green-600 text-white" : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-800")} title="Check deliverability">
                     {isAnalyzing ? <Loader2 size={20} className="animate-spin"/> : <ShieldCheck size={20}/>}
                   </button>
+                  <button type="button" onClick={() => {
+                setShowTemplateSelector(false);
+                setShowSharePopover(false);
+                setShowSchedulePopover(false);
+                setShowAssistPopover(!showAssistPopover);
+            }} disabled={isAssisting} className={cn("p-2 rounded-lg transition-all", showAssistPopover ? "bg-blue-600 text-white" : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-800")} title="AI writing assistant">
+                    {isAssisting ? <Loader2 size={20} className="animate-spin"/> : <Sparkles size={20}/>}
+                  </button>
+                  <button type="button" onClick={() => {
+                setShowTemplateSelector(false);
+                setShowSharePopover(false);
+                setShowAssistPopover(false);
+                setShowSchedulePopover(!showSchedulePopover);
+            }} className={cn("p-2 rounded-lg transition-all", showSchedulePopover ? "bg-blue-600 text-white" : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-800")} title="Schedule send">
+                    <Clock size={20}/>
+                  </button>
 
-                  <button type="button" onClick={() => setShowTemplateSelector(!showTemplateSelector)} className={cn("p-2 rounded-lg transition-all", showTemplateSelector ? "bg-blue-600 text-white" : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-800")} title="Use template">
+                  <button type="button" onClick={() => {
+                setShowSharePopover(false);
+                setShowAssistPopover(false);
+                setShowSchedulePopover(false);
+                setShowTemplateSelector(!showTemplateSelector);
+            }} className={cn("p-2 rounded-lg transition-all", showTemplateSelector ? "bg-blue-600 text-white" : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-800")} title="Use template">
                     <FileText size={20}/>
                   </button>
                   <button type="button" onClick={handleSaveTemplate} disabled={isSavingTemplate} className={cn("flex items-center gap-2 px-3 py-2 rounded-lg transition-all disabled:opacity-50", "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-800")} title="Save as template">
@@ -546,6 +628,8 @@ export default function ComposeModal({ accounts, onClose, user, initialDraft }) 
                   </button>
                   <button type="button" onClick={() => {
                 setShowTemplateSelector(false);
+                setShowAssistPopover(false);
+                setShowSchedulePopover(false);
                 setShowSharePopover(!showSharePopover);
             }} disabled={!to && !subject && !body} className={cn("flex items-center gap-2 px-3 py-2 rounded-lg transition-all disabled:opacity-50", showSharePopover ? "bg-blue-600 text-white" : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-800")} title="Share draft securely (PIN-protected, GNmail users only)">
                     <Share2 size={18}/>
@@ -558,6 +642,30 @@ export default function ComposeModal({ accounts, onClose, user, initialDraft }) 
 
                   <AnimatePresence>
                     {showSharePopover && (<ShareDraftPopover draft={{ to, subject, body }} onClose={() => setShowSharePopover(false)}/>)}
+                  </AnimatePresence>
+
+                  <AnimatePresence>
+                    {showAssistPopover && (<motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} className="absolute bottom-12 left-0 z-30 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl p-4 space-y-3">
+                        <p className="text-xs font-bold uppercase tracking-wider text-slate-500">AI writing assistant</p>
+                        <input type="text" placeholder="Instructions (optional): sound firm but kind" value={assistInstruction} onChange={e => setAssistInstruction(e.target.value)} className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/50"/>
+                        <div className="grid grid-cols-2 gap-2">
+                          {[['write', 'Write from notes'], ['rephrase', 'Rephrase'], ['shorten', 'Shorten'], ['expand', 'Expand']].map(([task, label]) => (<button key={task} type="button" onClick={() => handleAssist(task)} disabled={isAssisting} className="px-3 py-2 bg-blue-600/10 hover:bg-blue-600 hover:text-white text-blue-600 dark:text-blue-400 rounded-lg text-xs font-bold transition-all disabled:opacity-50">
+                              {label}
+                            </button>))}
+                        </div>
+                        <p className="text-[10px] text-slate-400">Replaces the current draft body.</p>
+                      </motion.div>)}
+                  </AnimatePresence>
+
+                  <AnimatePresence>
+                    {showSchedulePopover && (<motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} className="absolute bottom-12 left-0 z-30 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl p-4 space-y-3">
+                        <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Schedule send</p>
+                        <input type="datetime-local" value={scheduledAt} onChange={e => setScheduledAt(e.target.value)} className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"/>
+                        <button type="button" onClick={() => handleScheduleSend()} className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 rounded-lg text-sm transition-all">
+                          Schedule
+                        </button>
+                        <p className="text-[10px] text-slate-400">Sent automatically, even with the app closed. Attachments excluded.</p>
+                      </motion.div>)}
                   </AnimatePresence>
 
                   <button type="button" className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg transition-all">

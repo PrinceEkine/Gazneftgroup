@@ -6,6 +6,7 @@ import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import { google } from "googleapis";
 import axios from "axios";
+import { GoogleGenAI } from "@google/genai";
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET;
 const MICROSOFT_CLIENT_ID = process.env.MICROSOFT_CLIENT_ID;
@@ -25,6 +26,9 @@ async function startServer() {
         }
         next();
     });
+    // Android OAuth return path: ?platform=android → state → gnmail:// deep link.
+    const ANDROID_OAUTH_STATE = 'gnmail-android';
+    const ANDROID_DEEP_LINK = 'gnmail://oauth/callback';
     // Google OAuth Setup
     const getOAuth2Client = () => {
         if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
@@ -71,12 +75,22 @@ async function startServer() {
             }
         }
     }
+    // Availability probe for the connect buttons. Booleans only — never secrets.
+    // Lets clients hide OAuth options the server isn't configured for
+    // (e.g. no Microsoft app registration) instead of failing on click.
+    app.get("/api/auth/status", (req, res) => {
+        res.json({
+            google: Boolean(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET),
+            microsoft: Boolean(MICROSOFT_CLIENT_ID && MICROSOFT_CLIENT_SECRET),
+        });
+    });
     app.get("/api/auth/google/url", (req, res) => {
         try {
             const oauth2Client = getOAuth2Client();
             const url = oauth2Client.generateAuthUrl({
                 access_type: 'offline',
                 prompt: 'consent',
+                ...(req.query.platform === 'android' ? { state: ANDROID_OAUTH_STATE } : {}),
                 scope: [
                     'https://www.googleapis.com/auth/userinfo.email',
                     'https://www.googleapis.com/auth/userinfo.profile',
@@ -90,7 +104,7 @@ async function startServer() {
         }
     });
     app.get("/api/auth/google/callback", async (req, res) => {
-        const { code } = req.query;
+        const { code, state } = req.query;
         try {
             const oauth2Client = getOAuth2Client();
             const { tokens } = await oauth2Client.getToken(code);
@@ -98,6 +112,23 @@ async function startServer() {
             oauth2Client.setCredentials(tokens);
             const oauth2 = google.oauth2({ version: 'v2', auth: oauth2Client });
             const userInfo = await oauth2.userinfo.get();
+            if (state === ANDROID_OAUTH_STATE) {
+                const payload = encodeURIComponent(JSON.stringify({ tokens, userInfo: userInfo.data }));
+                const deepLink = `${ANDROID_DEEP_LINK}?provider=google&payload=${payload}`;
+                return res.send(`
+        <html>
+          <head><meta http-equiv="refresh" content="0;url=${deepLink}"></head>
+          <body style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;background:#0f172a;color:white;text-align:center;">
+            <div>
+              <h2>Authentication successful!</h2>
+              <p>Opening the GNmail app…</p>
+              <p><a href="${deepLink}" style="color:#60a5fa;">Tap here if the app doesn't open</a></p>
+            </div>
+            <script>window.location.href = ${JSON.stringify(deepLink)};</script>
+          </body>
+        </html>
+      `);
+            }
             // Return a script that sends the tokens back to the opener
             res.send(`
         <html>
@@ -139,7 +170,8 @@ async function startServer() {
                 'https://outlook.office.com/IMAP.AccessAsUser.All',
                 'https://outlook.office.com/SMTP.Send'
             ].join(' ');
-            const url = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${MICROSOFT_CLIENT_ID}&response_type=code&redirect_uri=${encodeURIComponent(redirectUri)}&response_mode=query&scope=${encodeURIComponent(scopes)}&prompt=consent`;
+            const state = req.query.platform === 'android' ? `&state=${ANDROID_OAUTH_STATE}` : '';
+            const url = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${MICROSOFT_CLIENT_ID}&response_type=code&redirect_uri=${encodeURIComponent(redirectUri)}&response_mode=query&scope=${encodeURIComponent(scopes)}&prompt=consent${state}`;
             res.json({ url });
         }
         catch (error) {
@@ -147,7 +179,7 @@ async function startServer() {
         }
     });
     app.get("/api/auth/microsoft/callback", async (req, res) => {
-        const { code } = req.query;
+        const { code, state } = req.query;
         try {
             const redirectUri = `${process.env.APP_URL || 'http://localhost:3000'}/api/auth/microsoft/callback`;
             const tokenResponse = await axios.post('https://login.microsoftonline.com/common/oauth2/v2.0/token', new URLSearchParams({
@@ -162,7 +194,28 @@ async function startServer() {
             const userInfoResponse = await axios.get('https://graph.microsoft.com/v1.0/me', {
                 headers: { Authorization: `Bearer ${tokens.access_token}` }
             });
-            const userInfo = userInfoResponse.data;
+            const graphUser = userInfoResponse.data;
+            const userInfo = {
+                email: graphUser.mail || graphUser.userPrincipalName,
+                name: graphUser.displayName
+            };
+            if (state === ANDROID_OAUTH_STATE) {
+                const payload = encodeURIComponent(JSON.stringify({ tokens, userInfo }));
+                const deepLink = `${ANDROID_DEEP_LINK}?provider=microsoft&payload=${payload}`;
+                return res.send(`
+        <html>
+          <head><meta http-equiv="refresh" content="0;url=${deepLink}"></head>
+          <body style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;background:#0f172a;color:white;text-align:center;">
+            <div>
+              <h2>Authentication successful!</h2>
+              <p>Opening the GNmail app…</p>
+              <p><a href="${deepLink}" style="color:#60a5fa;">Tap here if the app doesn't open</a></p>
+            </div>
+            <script>window.location.href = ${JSON.stringify(deepLink)};</script>
+          </body>
+        </html>
+      `);
+            }
             res.send(`
         <html>
           <body>
@@ -171,10 +224,7 @@ async function startServer() {
                 window.opener.postMessage({ 
                   type: 'MICROSOFT_AUTH_SUCCESS', 
                   tokens: ${JSON.stringify(tokens)},
-                  userInfo: ${JSON.stringify({
-                email: userInfo.mail || userInfo.userPrincipalName,
-                name: userInfo.displayName
-            })}
+                  userInfo: ${JSON.stringify(userInfo)}
                 }, '*');
                 window.close();
               } else {
@@ -535,9 +585,23 @@ async function startServer() {
                 const msg = await client.fetchOne(uidStr, { source: true }, { uid: true });
                 if (msg && msg.source) {
                     const parsed = await simpleParser(msg.source);
+                    // List-Unsubscribe header powers the one-click unsubscribe button.
+                    let listUnsubscribe = null;
+                    try {
+                        const raw = parsed.headers.get("list-unsubscribe");
+                        if (raw) {
+                            const parts = String(raw).split(",").map((s) => s.trim().replace(/^<|>$/g, ""));
+                            const url = parts.find((p) => /^https?:\/\//i.test(p)) || null;
+                            const mailto = parts.find((p) => /^mailto:/i.test(p)) || null;
+                            if (url || mailto)
+                                listUnsubscribe = { url, mailto };
+                        }
+                    }
+                    catch { /* malformed header — no unsubscribe button */ }
                     messageData = {
                         snippet: parsed.text?.substring(0, 100) || "",
                         body: parsed.html || parsed.textAsHtml || parsed.text || "",
+                        unsubscribe: listUnsubscribe,
                         attachments: parsed.attachments.map(att => ({
                             filename: att.filename || "unnamed-attachment",
                             contentType: att.contentType,
@@ -646,6 +710,106 @@ async function startServer() {
         catch (error) {
             console.error("IMAP Flag Error:", error);
             res.status(500).json({ error: error.message });
+        }
+    });
+    const geminiDelay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function geminiWithRetry(fn, retries = 3, delayMs = 1000) {
+        try {
+            return await fn();
+        }
+        catch (error) {
+            const msg = error?.message ?? "";
+            const retryable = msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("503") || msg.includes("UNAVAILABLE");
+            if (retries > 0 && retryable) {
+                await geminiDelay(delayMs);
+                return geminiWithRetry(fn, retries - 1, delayMs * 2);
+            }
+            throw error;
+        }
+    }
+    // Meta Muse via the Model API (POST api.meta.ai/v1/messages).
+    // Standard mode only: Contributor models may train on request data,
+    // which is unacceptable for mailbox content.
+    const MUSE_API_URL = "https://api.meta.ai/v1/messages";
+    const MUSE_MODEL = process.env.MUSE_MODEL || "muse-spark-1.3";
+    async function callMuse(prompt, retries = 3, delayMs = 1000) {
+        try {
+            const response = await fetch(MUSE_API_URL, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${process.env.MODEL_API_KEY}`,
+                },
+                body: JSON.stringify({
+                    model: MUSE_MODEL,
+                    max_tokens: 1024,
+                    messages: [{ role: "user", content: prompt }],
+                }),
+            });
+            if (response.status === 429 || response.status === 503 || response.status === 529) {
+                throw Object.assign(new Error(`muse:${response.status}`), { retryable: true });
+            }
+            if (!response.ok) {
+                const detail = await response.text().catch(() => "");
+                throw new Error(`Muse error ${response.status}: ${detail.slice(0, 200)}`);
+            }
+            const data = await response.json();
+            return (data.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join("");
+        }
+        catch (error) {
+            if (retries > 0 && (error.retryable || error instanceof TypeError)) {
+                await geminiDelay(delayMs);
+                return callMuse(prompt, retries - 1, delayMs * 2);
+            }
+            throw error;
+        }
+    }
+    // API: AI Assist — Meta Muse first, Gemini fallback. Keys never leave the server.
+    app.post("/api/ai/assist", async (req, res) => {
+        const clean = (v) => String(v ?? "").slice(0, 12000);
+        const { task } = req.body ?? {};
+        const subject = clean(req.body?.subject);
+        const body = clean(req.body?.body);
+        const instruction = clean(req.body?.instruction);
+        const tasks = {
+            summarize: { prompt: `Please provide a concise 2-3 sentence summary of the following email.\nSubject: ${subject}\nBody: ${body}` },
+            replies: { prompt: `Generate 3 short, context-aware reply suggestions for this email. Return ONLY valid JSON in this shape: {"replies": ["...", "...", "..."]}.\nSubject: ${subject}\nBody: ${body}`, json: true },
+            priority: { prompt: `Analyze the priority of this email. Return only one word: "urgent", "normal", or "low".\nSubject: ${subject}\nBody: ${body}` },
+            deliverability: { prompt: `Analyze the following email for deliverability and spam risk. Provide a score 0-100 and suggestions.\nSubject: ${subject}\nBody (HTML): ${body}\nReturn ONLY valid JSON: {"score": number, "riskLevel": "Low" | "Medium" | "High", "suggestions": string[], "spammyWordsFound": string[]}`, json: true },
+            write: { prompt: `Write a complete, professional email body from these notes. Return ONLY the email body as plain paragraphs (no subject line, no quotation marks, no preamble).\nSubject: ${subject}\nNotes: ${instruction || body}` },
+            rephrase: { prompt: `Rewrite the following email body to sound ${instruction || "more professional and polished"}. Keep the same meaning and facts. Return ONLY the rewritten body as plain paragraphs.\n\n${body}` },
+            shorten: { prompt: `Shorten the following email to its essentials without losing key facts or requests. Return ONLY the shortened body as plain paragraphs.\n\n${body}` },
+            expand: { prompt: `Expand the following rough notes into a complete, polite email body. Return ONLY the email body as plain paragraphs.\n\n${instruction || body}` },
+        };
+        const spec = tasks[task];
+        if (!spec) {
+            return res.status(400).json({ error: "Unknown AI task" });
+        }
+        const useMuse = Boolean(process.env.MODEL_API_KEY);
+        if (!useMuse && !process.env.GEMINI_API_KEY) {
+            return res.status(501).json({ error: "AI is not configured on this server." });
+        }
+        try {
+            let text;
+            if (useMuse) {
+                text = await callMuse(spec.prompt);
+            }
+            else {
+                const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+                text = await geminiWithRetry(async () => {
+                    const response = await ai.models.generateContent({
+                        model: "gemini-3-flash-preview",
+                        contents: spec.prompt,
+                        ...(spec.json ? { config: { responseMimeType: "application/json" } } : {}),
+                    });
+                    return response.text;
+                });
+            }
+            res.json({ success: true, text: text || "" });
+        }
+        catch (error) {
+            console.error("AI assist error:", error?.message || error);
+            res.status(502).json({ error: "The AI service is unavailable right now. Try again in a moment." });
         }
     });
     // API: Test Connection

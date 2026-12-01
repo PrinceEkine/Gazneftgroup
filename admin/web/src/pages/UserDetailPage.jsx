@@ -9,6 +9,7 @@ export default function UserDetailPage() {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [handle, setHandle] = useState("");
 
   const refresh = useCallback(() => {
     api.getUser(uid).then(setDetail).catch((e) => setError(e.message));
@@ -111,6 +112,49 @@ export default function UserDetailPage() {
           <Stat label="Drafts" value={usage.drafts} />
         </dl>
       </div>
+
+      <section className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+        <h3 className="font-semibold">Native mailbox</h3>
+        {usage.linkedAccounts.some((a) => a.provider === "gnmail") ? (
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <p className="text-sm font-mono">
+              {usage.linkedAccounts.find((a) => a.provider === "gnmail").email}
+            </p>
+            <ActionButton
+              danger
+              disabled={busy}
+              onClick={() =>
+                run(
+                  () => api.deprovisionGnmail(usage.linkedAccounts.find((a) => a.provider === "gnmail").email.split("@")[0]),
+                  "Decommission this native mailbox? The handle becomes available again."
+                )
+              }
+            >
+              Decommission
+            </ActionButton>
+          </div>
+        ) : (
+          <div className="flex gap-2 flex-wrap">
+            <input
+              value={handle}
+              onChange={(e) => setHandle(e.target.value.toLowerCase().trim())}
+              placeholder="handle (3–30 chars, a–z 0–9 .)"
+              className="flex-1 min-w-40 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+            />
+            <ActionButton
+              disabled={busy || handle.length < 3}
+              onClick={() =>
+                run(() => api.provisionGnmail(user.uid, handle), `Create a native mailbox "${handle}" for ${user.email}?`)
+              }
+            >
+              Provision mailbox
+            </ActionButton>
+          </div>
+        )}
+        <p className="text-xs text-slate-500">
+          Requires the GNmail mail server to be configured — otherwise provisioning reports it plainly.
+        </p>
+      </section>
 
       <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <h3 className="px-4 py-3 font-semibold border-b border-slate-100">Linked email accounts</h3>

@@ -1,36 +1,26 @@
 {
   "project_info": {
-    "project_number": "794061763706",
-    "project_id": "ai-studio-applet-webapp-9f138",
-    "storage_bucket": "ai-studio-applet-webapp-9f138.firebasestorage.app"
+    "project_number": "0",
+    "project_id": "gazneft-mail",
+    "storage_bucket": "gazneft-mail.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:794061763706:android:cf4168a1bbb244583cb7c3",
+        "mobilesdk_app_id": "1:0:android:0000000000000000000000",
         "android_client_info": {
           "package_name": "com.gazneftgroup.mail"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "794061763706-pav8gmqtqd4c2n2tsbrb2md99jsegp6b.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyARAv3gfOVS5wtVrykA1Tn2SDndn3tNRSY"
+          "current_key": "YOUR_ANDROID_API_KEY"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "794061763706-pav8gmqtqd4c2n2tsbrb2md99jsegp6b.apps.googleusercontent.com",
-              "client_type": 3
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     }

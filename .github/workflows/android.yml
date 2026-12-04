@@ -138,7 +138,10 @@ jobs:
           GN_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           GN_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         # Tag v1.2.3 → versionName 1.2.3; run_number keeps versionCode monotonic.
-        run: ./gradlew --no-daemon assembleRelease bundleRelease "-PVERSION_NAME=${GITHUB_REF_NAME#v}" "-PVERSION_CODE=${{ github.run_number }}"
+        # API_BASE_URL comes from the repository variable of the same name (set
+        # it to the Render backend URL); when unset the build keeps the
+        # emulator default, so debug/local builds are unaffected.
+        run: ./gradlew --no-daemon assembleRelease bundleRelease "-PVERSION_NAME=${GITHUB_REF_NAME#v}" "-PVERSION_CODE=${{ github.run_number }}" "-PAPI_BASE_URL=${{ vars.API_BASE_URL }}"
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4

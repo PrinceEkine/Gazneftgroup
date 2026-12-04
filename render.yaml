@@ -1,0 +1,34 @@
+# Render Blueprint: one-click deploy of the GNmail Kotlin backend.
+# Render Dashboard → New → Blueprint → select this repo → Apply.
+# Keep the service name `gnmail-backend` so its URL matches APP_URL below.
+# If the name is taken, update APP_URL to the assigned URL and redeploy.
+services:
+  - type: web
+    name: gnmail-backend
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /healthz
+    envVars:
+      # Render routes traffic to $PORT; Spring honors SERVER_PORT. Pin both
+      # to 8080 (the port the Dockerfile EXPOSEs).
+      - key: PORT
+        value: 8080
+      - key: SERVER_PORT
+        value: 8080
+      # Public URL of THIS backend. Used to build OAuth redirect URIs.
+      - key: APP_URL
+        value: "https://gnmail-backend.onrender.com"
+      # Lets the Netlify website call the mail API from the browser (CORS).
+      - key: WEB_ORIGINS
+        value: "https://gazneftgroup.netlify.app"
+      # Named Firestore database (admin routes + scheduler only).
+      - key: FIRESTORE_DATABASE_ID
+        value: "(default)"
+      # Fill in from the Google Cloud OAuth app (APIs & Services →
+      # Credentials → OAuth client ID). The site boots without them, but
+      # Gmail connect stays hidden until they are set.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false

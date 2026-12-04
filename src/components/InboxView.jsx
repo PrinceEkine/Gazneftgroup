@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiUrl } from '../lib/apiBase';
 import { Mail, Star, Paperclip, Clock, ChevronRight, Inbox, Trash2, RefreshCw, Sparkles, AlertCircle, ArrowDown, Send, FileText, MailOpen, X, Sun, ArrowRight, Save, BellOff } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format } from 'date-fns';
@@ -71,7 +72,7 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
             return;
         const imapFolder = resolveImapFolder(acc.provider, folder);
         try {
-            const response = await fetch('/api/fetch-message-body', {
+            const response = await fetch(apiUrl('/api/fetch-message-body'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -134,7 +135,7 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
         setIsUpdatingFlags(true);
         const newReadStatus = !msg.isRead;
         try {
-            const response = await fetch('/api/update-flags', {
+            const response = await fetch(apiUrl('/api/update-flags'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -258,7 +259,7 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
                 // Snoozed resolves to INBOX and is filtered locally below.
                 const imapFolder = resolveImapFolder(acc.provider, folder);
                 try {
-                    const response = await fetch('/api/fetch-emails', {
+                    const response = await fetch(apiUrl('/api/fetch-emails'), {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -330,7 +331,7 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
                                 const acc = accounts.find(a => a.id === msg.accountId);
                                 if (acc) {
                                     const imapFolder = resolveImapFolder(acc.provider, folder);
-                                    const resp = await fetch('/api/fetch-message-body', {
+                                    const resp = await fetch(apiUrl('/api/fetch-message-body'), {
                                         method: 'POST',
                                         headers: { 'Content-Type': 'application/json' },
                                         body: JSON.stringify({
@@ -388,7 +389,7 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
         setRetryingId(draft.id);
         const draftRef = doc(db, 'users', auth.currentUser.uid, 'drafts', draft.id);
         try {
-            const response = await fetch('/api/send-email', {
+            const response = await fetch(apiUrl('/api/send-email'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({

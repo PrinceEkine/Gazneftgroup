@@ -8,6 +8,8 @@
  * with a standard id. Two folders are local-only and never touch IMAP:
  * 'outbox' (queued sends in Firestore) and 'snoozed' (local filter over INBOX).
  */
+import { apiUrl } from "./apiBase";
+
 export const CUSTOM_FOLDER_PREFIX = 'imap:';
 /** Top-level Gmail order; trash/spam live under "More" with loaded folders. */
 export const MAIN_FOLDERS = ['inbox', 'outbox', 'sent', 'drafts', 'snoozed'];
@@ -90,7 +92,7 @@ export function folderLabel(folder) {
 }
 /** IMAP LIST for one account via the proxy. Throws on failure. */
 export async function fetchAccountFolders(account) {
-    const response = await fetch('/api/list-folders', {
+    const response = await fetch(apiUrl('/api/list-folders'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

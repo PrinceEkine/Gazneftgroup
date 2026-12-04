@@ -7,8 +7,9 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      // Local dev: forward API calls to the admin API service.
-      "/api": "http://localhost:4000",
+      // Local dev: forward API calls to the Kotlin backend (:8080), which
+      // serves the admin route trees (/api/users|metrics|provision).
+      "/api": "http://localhost:8080",
     },
   },
 });

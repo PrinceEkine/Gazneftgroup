@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiUrl } from '../lib/apiBase';
 import { X, Plus, Trash2, Shield, Mail, Key, CheckCircle2, AlertCircle, RefreshCw, Chrome } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { db } from '../lib/firebase';
@@ -34,7 +35,7 @@ export default function AccountManager({ accounts, onClose, user }) {
             }
         };
         window.addEventListener('message', handleMessage);
-        fetch('/api/auth/status')
+        fetch(apiUrl('/api/auth/status'))
             .then((r) => (r.ok ? r.json() : null))
             .then((s) => {
             if (s)
@@ -122,7 +123,7 @@ export default function AccountManager({ accounts, onClose, user }) {
         }
         authWindow.document.write('<html><body style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;background:#0f172a;color:white;"><div>Connecting to Google...</div></body></html>');
         try {
-            const response = await fetch('/api/auth/google/url');
+            const response = await fetch(apiUrl('/api/auth/google/url'));
             const contentType = response.headers.get("content-type");
             if (!contentType || !contentType.includes("application/json")) {
                 const text = await response.text();
@@ -160,7 +161,7 @@ export default function AccountManager({ accounts, onClose, user }) {
         }
         authWindow.document.write('<html><body style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;background:#0f172a;color:white;"><div>Connecting to Microsoft...</div></body></html>');
         try {
-            const response = await fetch('/api/auth/microsoft/url');
+            const response = await fetch(apiUrl('/api/auth/microsoft/url'));
             const { url, error } = await response.json();
             if (error) {
                 authWindow.close();
@@ -221,7 +222,7 @@ export default function AccountManager({ accounts, onClose, user }) {
         setIsTesting(true);
         setTestResult(null);
         try {
-            const response = await fetch('/api/test-connection', {
+            const response = await fetch(apiUrl('/api/test-connection'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({

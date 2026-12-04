@@ -44,6 +44,28 @@ val firestoreDatabaseId: String = (
         ?: System.getenv("FIRESTORE_DATABASE_ID")
     )?.takeIf { it.isNotBlank() } ?: "ai-studio-8d1e68ad-6f15-40e6-9245-d509752bfc2d"
 
+/** Release inputs, each overridable with `-PNAME=value` or the same-named env var. */
+val appVersionCode: Int =
+    ((project.findProperty("VERSION_CODE") as String?) ?: System.getenv("VERSION_CODE"))
+        ?.toIntOrNull() ?: 1
+val appVersionName: String =
+    ((project.findProperty("VERSION_NAME") as String?) ?: System.getenv("VERSION_NAME"))
+        ?.takeIf { it.isNotBlank() } ?: "1.0.0"
+val apiBaseUrl: String =
+    ((project.findProperty("API_BASE_URL") as String?) ?: System.getenv("API_BASE_URL"))
+        ?.takeIf { it.isNotBlank() } ?: "http://10.0.2.2:8080"
+val releaseKeystoreFile: java.io.File? = run {
+    val raw = (project.findProperty("GN_KEYSTORE_PATH") as String?)
+        ?: System.getenv("GN_KEYSTORE_PATH")
+    if (raw.isNullOrBlank()) null else file(raw).takeIf { it.exists() }
+}
+val releaseKeystorePassword: String? =
+    (project.findProperty("GN_KEYSTORE_PASSWORD") as String?) ?: System.getenv("GN_KEYSTORE_PASSWORD")
+val releaseKeyAlias: String? =
+    (project.findProperty("GN_KEY_ALIAS") as String?) ?: System.getenv("GN_KEY_ALIAS")
+val releaseKeyPassword: String? =
+    (project.findProperty("GN_KEY_PASSWORD") as String?) ?: System.getenv("GN_KEY_PASSWORD")
+
 /** Firebase project id from google-services.json; blank when the file is missing. */
 val firebaseProjectId: String = run {
     val json = file("google-services.json")
@@ -68,14 +90,21 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        // Keystore is NEVER committed. Only referenced when the file exists.
+        create("release") {
+            releaseKeystoreFile?.let { storeFile = it }
+            storePassword = releaseKeystorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
     }
 
     defaultConfig {
         applicationId = "com.gazneftgroup.mail"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
         buildConfigField("String", "FIRESTORE_DATABASE_ID", "\"$firestoreDatabaseId\"")
@@ -84,17 +113,16 @@ android {
 
     buildTypes {
         debug {
-            // Debug talks to the live Netlify proxy so testers need no local server.
-            // To hit a server on your PC from the emulator, use "http://10.0.2.2:3000".
-            buildConfigField("String", "API_BASE_URL", "\"https://gazneftgroup.netlify.app\"")
+            // Emulator against a PC server: the Kotlin backend on :8080.
+            // Override with -PAPI_BASE_URL=http://10.0.2.2:8080 if needed.
+            buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
             isMinifyEnabled = false
         }
         release {
-            // TODO(hosting): production is moving to Cloudflare and no domain is
-            // owned yet. Replace with the mail-proxy's real URL (a *.pages.dev /
-            // Node-host URL for now, the owned domain later) before any release
-            // build ships. The Netlify URL below is the current legacy deploy.
-            buildConfigField("String", "API_BASE_URL", "\"https://gazneftgroup.netlify.app\"")
+            // TODO(hosting): MUST pass the real backend URL with -PAPI_BASE_URL
+            // (the default is the emulator loopback for local development).
+            buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+            releaseKeystoreFile?.let { signingConfig = signingConfigs.getByName("release") }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -118,6 +146,11 @@ android {
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
+}
+
+// MockK's agent needs JVM self-attach; some hardened JDK builds disable it.
+tasks.withType<Test> {
+    jvmArgs("-Djdk.attach.allowAttachSelf=true")
 }
 
 dependencies {
@@ -172,6 +205,9 @@ dependencies {
 
     // Background sync
     implementation(libs.work.runtime)
+
+    // Custom Tabs for the OAuth connect flow (falls back to the browser)
+    implementation(libs.androidx.browser)
 
     implementation(libs.coil.compose)
 

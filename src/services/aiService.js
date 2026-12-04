@@ -1,10 +1,11 @@
 import { GoogleGenAI, Type } from "@google/genai";
+import { apiUrl } from "../lib/apiBase";
 
 // Server-first AI: the proxy calls Meta Muse (Standard mode) and holds the key.
 // Direct Gemini fallback keeps AI working in local dev when the proxy has
 // neither MODEL_API_KEY nor GEMINI_API_KEY configured.
 async function serverAssist(task, payload) {
-    const response = await fetch('/api/ai/assist', {
+    const response = await fetch(apiUrl('/api/ai/assist'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ task, ...payload }),

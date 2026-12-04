@@ -1,11 +1,11 @@
 # GNmail Admin
 
-Two services:
+Two pieces:
 
-- `api/` — privileged backend (Express + firebase-admin). The ONLY component
-  with service-account access. Every route requires a Firebase ID token
-  carrying the `admin: true` custom claim; every mutation is written to an
-  append-only `adminAuditLog` collection.
+- Backend (`../backend/`, Kotlin + Spring Boot) — the privileged API. The
+  ONLY component with service-account access. Every staff route requires a
+  Firebase ID token carrying the `admin: true` custom claim; every mutation
+  is written to an append-only `adminAuditLog` collection.
 - `web/` — the dashboard (React + Vite + Tailwind). Signs in with Firebase
   Auth against the same project as GNmail, then calls the API with the
   admin's ID token.
@@ -17,23 +17,23 @@ Two services:
 2. Bootstrap the first admin:
 
    ```bash
-   cd admin/api
-   npm install
+   cd backend
    GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json \
-     npm run grant-admin -- you@gazneftgroup.com
+     ./gradlew bootRun --args='--grant-admin=you@gazneftgroup.com'
    ```
 
-3. Run the API: `npm run dev` (port 4000; same credentials env var).
-   The API opens the web app's named Firestore database automatically
-   (default matches `firestoreDatabaseId` in `firebase-applet-config.json`);
+3. Run the backend: `./gradlew bootRun` (port 8080; same credentials env
+   var, or `FIREBASE_SERVICE_ACCOUNT_JSON` for the inline JSON). The API
+   opens the web app's named Firestore database automatically (default
+   matches `firestoreDatabaseId` in `firebase-applet-config.json`);
    override with `FIRESTORE_DATABASE_ID` only if the project moves.
-4. Run the web app:
+4. Run the dashboard:
 
    ```bash
    cd admin/web
    npm install
    cp .env.example .env.local   # fill in the Firebase web config
-   npm run dev                  # port 5173, /api proxied to :4000
+   npm run dev                  # port 5173, /api proxied to :8080
    ```
 
 The granted admin must sign out/in once so their token picks up the claim.
@@ -53,33 +53,23 @@ The granted admin must sign out/in once so their token picks up the claim.
 
 ## Deployment (production, real data)
 
-The dashboard and API talk to the SAME Firebase project and named
+The dashboard and backend talk to the SAME Firebase project and named
 Firestore database as the main site and the Android app, so everything
 shows live data. Custom claims are project-wide: granting admin once
 (step 2 of the setup above, run from your own machine) covers production
 too — the admin just signs out/in once afterwards.
 
-1. **API → Netlify Functions, same site as the main app.** Nothing to
-   deploy separately: `netlify/functions/admin.js` ships with the main
-   site and serves the API at `https://<site>/admin-api/…`. Set two site
-   env vars on the main Netlify site, then redeploy:
-   - `FIREBASE_SERVICE_ACCOUNT_JSON` = the whole service-account JSON
-     on one line;
-   - `ADMIN_WEB_ORIGINS` = the dashboard origin from step 2 (update
-     this after the dashboard URL is known).
-   - `FIRESTORE_DATABASE_ID` only if the project moved (the default
-     already matches the web app's named database).
-   Notes: the first request after idle takes a few seconds (cold start);
-   the default 10s function timeout is fine for admin-scale data. (Any
-   Node host also works — Render/Railway/Cloud Run with root
-   `admin/api`, `npm start` — but needs no code changes.)
+1. **Backend → any jar host** (Railway, Render, Fly.io, Cloud Run).
+   `./gradlew bootJar`, run the jar (honors `SERVER_PORT`), set
+   `FIREBASE_SERVICE_ACCOUNT_JSON`, `ADMIN_WEB_ORIGINS` (the dashboard
+   origin from step 2) and `APP_URL` (the backend's own public URL, for
+   OAuth callbacks). `FIRESTORE_DATABASE_ID` only if the project moved.
 2. **Dashboard → Netlify** (same repo, separate site from the main site).
    New site, base directory `admin/web` (build `npm run build`, publish
-   `dist` per `admin/web/netlify.toml`). Env vars: the four
+   `dist` per `admin/web/netlify.toml`). Env vars: the
    `VITE_FIREBASE_*` values (same project as GNmail),
-   `VITE_ADMIN_API_URL` = `https://<main-site>/admin-api` (no trailing
-   slash), `VITE_GNMAIL_URL` = the main site (defaults to
-   `https://gazneftgroup.netlify.app`).
+   `VITE_ADMIN_API_URL` = the backend's public URL (no trailing slash),
+   `VITE_GNMAIL_URL` = the main site.
 3. **Link the main site back**: set `VITE_ADMIN_URL` on the main site to
    the dashboard URL. Signed-in users whose token carries the admin
    claim then get an "Admin Console" link in the sidebar.

@@ -14,7 +14,7 @@ Three clients, one identity plane, one mail plane:
    profile data, FCM tokens)
        │                 │
        ▼                 ▼
-  IMAP/SMTP proxy (Express, stateless, on Netlify functions)
+  Spring Boot backend (Kotlin: stateless mail proxy + admin API, one jar)
        │
        ▼
   Mail providers (Gmail / Outlook / custom IMAP — incl. a future
@@ -29,9 +29,10 @@ state (profiles, linked accounts, templates, drafts, FCM tokens) lives there
 under `/users/{uid}`, enforced by security rules — each user can only touch
 their own subtree, so there is no fan-out hot spot.
 
-**Stateless mail proxy.** The Express IMAP/SMTP bridge holds no state between
-requests, so it scales by replica count. It is the only piece we
-operate, and the entire client design exists to keep traffic off it:
+**Stateless mail proxy.** The Spring Boot IMAP/SMTP bridge (Jakarta Mail)
+holds no state between requests, so it scales by replica count. It is the
+only piece we operate, and the entire client design exists to keep traffic
+off it:
 
 1. **Offline-first clients.** The Android app treats Room (SQLite) as the
    single source of truth; Firestore's persistent local cache does the same
@@ -94,12 +95,11 @@ Target platform is Cloudflare; no domain is owned yet. The split that fits:
 - **Frontends (main web app, admin dashboard)** → Cloudflare Pages. Static
   Vite builds, free `*.pages.dev` URLs until a domain exists, global CDN by
   default.
-- **IMAP/SMTP proxy and admin API** → these need a real Node runtime.
-  `imapflow`/`nodemailer` hold long-lived TCP/TLS connections, which
-  Cloudflare Workers (and Vercel functions) are the wrong shape for. Host
-  them on Railway, Render, Fly.io, or Cloud Run and front them with
-  Cloudflare (free tier is fine). The existing `netlify.toml` deploy is
-  legacy and can be retired once this is up.
+- **Backend (mail proxy + admin API + scheduler)** → one Spring Boot jar;
+  it needs a real JVM runtime. Jakarta Mail holds long-lived TCP/TLS
+  connections, which Cloudflare Workers (and Vercel functions) are the
+  wrong shape for. Host it on Railway, Render, Fly.io, or Cloud Run and
+  front it with Cloudflare (free tier is fine).
 - **Domain**: not needed to launch — `*.pages.dev` URLs work for web, and
   the Android app just needs the proxy's URL in `API_BASE_URL`. It becomes
   mandatory the moment the native GNmail mail service starts (MX/SPF/DKIM/
@@ -112,12 +112,13 @@ Target platform is Cloudflare; no domain is owned yet. The split that fits:
 
 ## Native GNmail accounts + PIN-protected draft sharing
 
-**Native accounts.** `POST /api/provision/gnmail` (admin API) atomically
-claims a handle in `/gnmailHandles/{handle}` (Firestore `create()` makes the
-race safe across replicas), creates the mailbox on our mail server
-(Stalwart-compatible management API, `admin/api/src/mailserver.ts`), and
-links it under `/users/{uid}/accounts` with `provider: "gnmail"`. Existing
-web/Android account listeners pick it up with zero client changes.
+**Native accounts.** `POST /api/provision/gnmail` (backend
+`ProvisionController`) atomically claims a handle in
+`/gnmailHandles/{handle}` (Firestore `create()` makes the race safe across
+replicas), creates the mailbox on our mail server (Stalwart-compatible
+management API, `MailServerClient.kt`), and links it under
+`/users/{uid}/accounts` with `provider: "gnmail"`. Existing web/Android
+account listeners pick it up with zero client changes.
 
 **Draft sharing (GNmail users only, E2E encrypted).** A sharer picks a 4–8
 digit PIN; the draft is encrypted client-side (AES-256-GCM, key =

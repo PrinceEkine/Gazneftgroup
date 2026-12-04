@@ -2,21 +2,9 @@
   command = "npm run build"
   publish = "dist"
 
-[functions]
-  directory = "netlify/functions"
-
-[[redirects]]
-  from = "/api/*"
-  to = "/.netlify/functions/api/:splat"
-  status = 200
-  force = true
-
-[[redirects]]
-  from = "/admin-api/*"
-  to = "/.netlify/functions/admin/:splat"
-  status = 200
-  force = true
-
+# The backend is Kotlin (./backend, Spring Boot jar) and no longer ships as
+# Netlify Functions, so there are no function redirects. Point the frontend at
+# it with VITE_API_BASE_URL. This site serves the static web app only.
 [[redirects]]
   from = "/*"
   to = "/index.html"

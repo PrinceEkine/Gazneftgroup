@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { apiUrl } from '../lib/apiBase';
 import { X, Send, Paperclip, Image, Smile, MoreHorizontal, Trash2, ChevronDown, FileText, Save, Loader2, Mail, Share2, ShieldCheck, AlertTriangle, CheckCircle2, Bold, Italic, Underline, List, ListOrdered, Link as LinkIcon, Code, Sparkles, Clock } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from '../lib/utils';
@@ -365,7 +366,7 @@ export default function ComposeModal({ accounts, onClose, user, initialDraft }) 
         setIsSending(true);
         setStatus(null);
         try {
-            const response = await fetch('/api/send-email', {
+            const response = await fetch(apiUrl('/api/send-email'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({

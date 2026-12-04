@@ -1,0 +1,21 @@
+server:
+  port: 8080
+  tomcat:
+    # Mail bodies/attachments ride inside JSON payloads; never cap the swallow size.
+    max-swallow-size: -1
+    connection-timeout: 60s
+
+spring:
+  application:
+    name: gnmail-backend
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+    deserialization:
+      # Clients may send extra fields; the old Express proxy ignored them too.
+      fail-on-unknown-properties: false
+
+logging:
+  level:
+    com.gazneftgroup.backend: INFO
+    org.eclipse.angus.mail: WARN

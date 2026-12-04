@@ -7,16 +7,18 @@ a private `@gnmail` address on infrastructure the company controls, as an
 alternative to Gmail, with end-to-end encryption so that Gazneftgroup servers
 cannot read user content.
 
-> New here? Read this file, then [ARCHITECTURE.md](ARCHITECTURE.md). Each
+> New here? Read this file, then [ARCHITECTURE.md](ARCHITECTURE.md) and
+> [the Kotlin backend guide](docs/KOTLIN_BACKEND_GUIDE.md). Each
 > sub-project has its own README with run instructions.
 
 ## What we are building
 
 | Surface | Audience | Code | Status |
 | --- | --- | --- | --- |
-| **Web app** | End users | [`src/`](src/) (React + Vite), [`server.ts`](server.ts) + [`netlify/`](netlify/) (IMAP/SMTP proxy) | Live (legacy deploy on Netlify, moving to Cloudflare) |
+| **Web app** | End users | [`src/`](src/) (React + Vite) | Live |
+| **Backend** | All clients | [`backend/`](backend/) (Kotlin + Spring Boot: mail proxy, admin API, scheduler) | Live, CI builds + tests the jar |
 | **Android app** | End users | [`mobile/`](mobile/) (Kotlin, Jetpack Compose) | In development, CI builds APKs |
-| **Admin website** | Gazneftgroup staff only | [`admin/web`](admin/web/) (React) + [`admin/api`](admin/api/) (Express + firebase-admin) | In development |
+| **Admin website** | Gazneftgroup staff only | [`admin/web`](admin/web/) (React dashboard, API served by the backend) | In development |
 
 Standing product rules (do not regress these):
 
@@ -41,9 +43,9 @@ End users                                   Staff
       │ Firebase Auth │                            │ Firebase Auth + admin claim
       ▼               ▼                            ▼
    Firestore  (users/{uid}/…  accounts, drafts, templates, FCM tokens)
-      │               │                     Admin API ──► adminAuditLog
-      ▼               ▼                     (only component with a service account)
-   IMAP/SMTP proxy  (stateless Express; Netlify functions today)
+      │               │                     Backend writes adminAuditLog
+      ▼               ▼                     (only holder of a service account)
+   Spring Boot backend (Kotlin: mail proxy + admin API + scheduler)
       ▼
    Gmail / Outlook / custom IMAP / future GNmail mail server
 ```
@@ -65,14 +67,14 @@ the app shows no accounts, the Firebase wiring has drifted — start there.
 
 | Task | Command |
 | --- | --- |
-| Web app | `npm install && npm run dev` (needs `GEMINI_API_KEY` in `.env.local`) |
-| Mail proxy locally | `npm run dev` also serves `server.ts`; see [`netlify/`](netlify/) for the deployed functions |
+| Web app | `npm install && npm run dev` (vite on :5173, `/api` proxied to the backend) |
+| Backend | `cd backend && ./gradlew bootRun` (serves :8080; see [backend/README.md](backend/README.md)) |
 | Android app | Open `mobile/` in Android Studio, or `cd mobile && ./gradlew assembleDebug` |
-| Admin API + dashboard | See [admin/README.md](admin/README.md) (bootstrap the first admin with `npm run grant-admin`) |
+| Admin dashboard | See [admin/README.md](admin/README.md) (API served by the backend; bootstrap the first admin with `--grant-admin=`) |
 
-The Android debug build points at `http://10.0.2.2:3000` (the emulator's
-loopback to your machine). The release URL is a placeholder until the
-Cloudflare domain exists; see the `TODO(hosting)` in
+The Android debug build points at `http://10.0.2.2:8080` (the emulator's
+loopback to the backend on your machine). Release builds must pass the real
+backend URL with `-PAPI_BASE_URL=`; see the `TODO(hosting)` in
 [`mobile/app/build.gradle.kts`](mobile/app/build.gradle.kts).
 
 ## Design language
@@ -96,7 +98,8 @@ Every change to the platform must be traceable. Three places to look:
 
 1. **Git history.** One logical change per commit, scoped prefix in the subject
    (`feat(mobile): …`, `fix(admin): …`, `feat(imap): …`). CI runs on every push
-   to `main` and every pull request ([`.github/workflows/android.yml`](.github/workflows/android.yml)).
+   to `main` and every pull request ([backend](.github/workflows/backend.yml)
+   jar + JUnit suite, [Android](.github/workflows/android.yml) APK).
 2. **[CHANGELOG.md](CHANGELOG.md).** Human-readable summary per date, grouped by
    surface. Add a line when you ship something a teammate would need to know.
 3. **Admin audit log.** Every staff action taken through the Admin API is
@@ -110,6 +113,9 @@ must be provided through environment variables or GitHub secrets.
 
 ## Hosting
 
-Production is moving from Netlify to Cloudflare. No domain is owned yet, so do
-not hard-code one. When the domain exists: update the Android release
-`API_BASE_URL`, the web deploy target and the OAuth redirect URIs in Firebase.
+Static frontends deploy to Netlify/Cloudflare Pages; the Kotlin backend runs
+as a jar on Railway, Render, Fly.io or Cloud Run (see
+[backend/README.md](backend/README.md)). No domain is owned yet, so do not
+hard-code one. When the domain exists: set the backend's `APP_URL` plus the
+OAuth redirect URIs, and point the clients at it (`VITE_API_BASE_URL`,
+`VITE_ADMIN_API_URL`, release `API_BASE_URL`).

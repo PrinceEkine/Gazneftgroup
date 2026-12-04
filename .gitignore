@@ -12,10 +12,18 @@ coverage/
 *.iml
 .vscode/
 
+# Service-account keys must never be committed (see backend/README.md).
+service-account*.json
+
 # Android (mobile/)
 mobile/.gradle/
 mobile/.kotlin/
 mobile/local.properties
+
+# Kotlin backend (backend/)
+backend/.gradle/
+backend/.kotlin/
+backend/build/
 mobile/app/local.properties
 mobile/captures/
 mobile/.cxx/

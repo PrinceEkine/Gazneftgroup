@@ -3,6 +3,28 @@
 One entry per shipped change a teammate would need to know about. Newest first.
 Group by surface: **web**, **android**, **admin**, **infra**, **docs**.
 
+## 2026-12-04
+
+- **infra**: Backend ported from Node/Express to Kotlin + Spring Boot
+  (`backend/`, one jar): mail proxy, admin API and 15-minute scheduler, with
+  identical REST paths, JSON shapes and status codes. Deleted `server.js`,
+  `netlify/functions/` and `admin/api/`. New CI workflow `backend.yml`
+  (JUnit suite + boot jar artifact).
+- **infra**: JUnit 5 suite for the backend (startup smoke, mail contract,
+  admin-gate 401s); run with `cd backend && ./gradlew test`.
+- **web**: API calls go through `src/lib/apiBase.js` (`VITE_API_BASE_URL`
+  in production, same-origin via the vite `/api → :8080` proxy in dev).
+  `npm run dev` is now frontend-only; backend-only npm deps removed.
+- **android**: Default `API_BASE_URL` is now the emulator loopback to the
+  local backend (`http://10.0.2.2:8080`); release builds must pass
+  `-PAPI_BASE_URL=` with the real backend URL.
+- **admin**: Dashboard API served by the backend (`/api/users|metrics|
+  provision` on :8080); bootstrap via `--grant-admin=` (see
+  `backend/README.md`). `VITE_ADMIN_API_URL` is now the backend's base URL.
+- **docs**: New [Kotlin backend guide](docs/KOTLIN_BACKEND_GUIDE.md)
+  (architecture tour, demo script, examiner Q&A bank) and
+  [backend/README.md](backend/README.md) (setup, endpoints, deploy).
+
 ## 2026-11-17
 
 - **infra**: New proxy endpoint `POST /api/list-folders` (dev server and

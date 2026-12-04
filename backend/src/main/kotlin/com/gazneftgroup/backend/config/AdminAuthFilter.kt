@@ -34,7 +34,7 @@ class AdminAuthFilter(
     }
 
     override fun shouldNotFilter(request: HttpServletRequest): Boolean {
-        val path = request.requestURI
+        val path = normalizedPath(request)
         if (PROTECTED_PREFIXES.none { path == it || path.startsWith("$it/") }) return true
         // CORS preflights carry no credentials; let the CORS mapping answer.
         if (request.method == "OPTIONS") return true
@@ -70,5 +70,19 @@ class AdminAuthFilter(
         response.status = status
         response.contentType = MediaType.APPLICATION_JSON_VALUE
         response.writer.write(json.writeValueAsString(mapOf("error" to error)))
+    }
+
+    /**
+     * Path as Spring's handler mapping will see it. The raw `requestURI`
+     * keeps `;` matrix parameters (and %-encoded forms) that mapping
+     * strips, which previously let `/api/users;…` slip past this gate
+     * unauthenticated (H-2). Staff path segments never legitimately
+     * contain `;` or `%`, so cutting there is safe.
+     */
+    private fun normalizedPath(request: HttpServletRequest): String {
+        var path = request.requestURI.substringBefore(';')
+        val encoded = path.indexOf("%3b", ignoreCase = true)
+        if (encoded >= 0) path = path.substring(0, encoded)
+        return path.replace(Regex("/+"), "/")
     }
 }

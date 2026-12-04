@@ -25,6 +25,9 @@ export default function AccountManager({ accounts, onClose, user }) {
     const [oauthStatus, setOauthStatus] = useState({ google: true, microsoft: true });
     useEffect(() => {
         const handleMessage = (event) => {
+            // Only our own OAuth popup (same origin) may deliver tokens.
+            if (event.origin !== window.location.origin)
+                return;
             if (event.data?.type === 'GOOGLE_AUTH_SUCCESS') {
                 const { tokens, userInfo } = event.data;
                 handleGoogleAuthSuccess(tokens, userInfo);

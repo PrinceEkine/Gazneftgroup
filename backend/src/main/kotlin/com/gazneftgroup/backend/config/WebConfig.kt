@@ -25,5 +25,20 @@ class WebConfig(private val config: AppConfig) : WebMvcConfigurer {
             .allowedOrigins(*config.adminWebOrigins.toTypedArray())
             .allowedMethods("GET", "POST", "DELETE", "OPTIONS")
             .allowedHeaders("Authorization", "Content-Type")
+
+        // H-3: the static web frontend is cross-origin from the jar host in
+        // production, so the mail routes need explicit CORS cover. No
+        // credentials: the mail API takes no cookies.
+        val mailPaths = listOf(
+            "/api/auth/**", "/api/send-email", "/api/fetch-emails",
+            "/api/list-folders", "/api/fetch-message-body", "/api/update-flags",
+            "/api/ai/**", "/api/test-connection"
+        )
+        for (path in mailPaths) {
+            registry.addMapping(path)
+                .allowedOrigins(*config.webOrigins.toTypedArray())
+                .allowedMethods("GET", "POST", "OPTIONS")
+                .allowedHeaders("Content-Type")
+        }
     }
 }

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { apiUrl } from '../lib/apiBase';
+import DOMPurify from 'dompurify';
 import { Mail, Star, Paperclip, Clock, ChevronRight, Inbox, Trash2, RefreshCw, Sparkles, AlertCircle, ArrowDown, Send, FileText, MailOpen, X, Sun, ArrowRight, Save, BellOff } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format } from 'date-fns';
@@ -707,7 +708,7 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
                       </a>))}
                   </div>)}
 
-                <div className="prose prose-slate dark:prose-invert max-w-none text-slate-700 dark:text-slate-300 leading-relaxed mb-12 overflow-x-auto custom-scrollbar" dangerouslySetInnerHTML={{ __html: selectedMessage.body }}/>
+                <div className="prose prose-slate dark:prose-invert max-w-none text-slate-700 dark:text-slate-300 leading-relaxed mb-12 overflow-x-auto custom-scrollbar" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(selectedMessage.body || '', { FORBID_TAGS: ['style'], FORBID_ATTR: ['style'] }) }}/>
 
                 <AnimatePresence>
                   {smartReplies.length > 0 && (<motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="border-t border-slate-200 dark:border-slate-800 pt-8">

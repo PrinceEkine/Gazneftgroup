@@ -23,10 +23,16 @@ interface MailApi {
     suspend fun listFolders(@Body request: ListFoldersRequest): ListFoldersResponse
 
     @GET("api/auth/google/url")
-    suspend fun googleAuthUrl(@Query("platform") platform: String = "android"): AuthUrlResponse
+    suspend fun googleAuthUrl(
+        @Query("platform") platform: String = "android",
+        @Query("state") state: String? = null
+    ): AuthUrlResponse
 
     @GET("api/auth/microsoft/url")
-    suspend fun microsoftAuthUrl(@Query("platform") platform: String = "android"): AuthUrlResponse
+    suspend fun microsoftAuthUrl(
+        @Query("platform") platform: String = "android",
+        @Query("state") state: String? = null
+    ): AuthUrlResponse
 
     @POST("api/test-connection")
     suspend fun testConnection(@Body request: TestConnectionRequest): SimpleSuccessResponse

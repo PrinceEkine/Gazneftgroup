@@ -16,7 +16,15 @@ import java.util.Base64
 @Service
 class MailServerClient(private val config: AppConfig) {
 
-    private val http: RestClient = RestClient.builder().build()
+    // M-1: a stalled mail server must never hold a request thread forever.
+    private val http: RestClient = RestClient.builder()
+        .requestFactory(
+            org.springframework.http.client.SimpleClientHttpRequestFactory().apply {
+                setConnectTimeout(java.time.Duration.ofSeconds(10))
+                setReadTimeout(java.time.Duration.ofSeconds(30))
+            }
+        )
+        .build()
     private val random = SecureRandom()
 
     val domain: String get() = config.gnmailDomain

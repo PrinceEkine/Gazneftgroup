@@ -69,6 +69,7 @@ cd mobile
 | `GOOGLE_APPLICATION_CREDENTIALS` | admin, scheduler | Path to a service-account file. Alternative to the JSON above. |
 | `FIRESTORE_DATABASE_ID` | admin, scheduler | Named Firestore database (default matches `firebase-applet-config.json`). |
 | `ADMIN_WEB_ORIGINS` | CORS | Comma-separated dashboard origins (default `http://localhost:5173`). |
+| `WEB_ORIGINS` | CORS | Comma-separated web-app origins for the mail API (default `http://localhost:5173`). |
 | `MAILSERVER_ADMIN_URL` / `MAILSERVER_ADMIN_TOKEN` | provisioning | Our Stalwart mail server's management API. |
 | `GNMAIL_DOMAIN` | provisioning | Native address domain (default `gnmail.app`). |
 | `GNMAIL_IMAP_HOST/PORT`, `GNMAIL_SMTP_HOST/PORT` | provisioning | Endpoints written into provisioned account docs. |

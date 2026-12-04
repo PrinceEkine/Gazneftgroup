@@ -46,8 +46,11 @@ class MailController(
     // ----------------------------------------------------------------- Google
 
     @GetMapping("/auth/google/url")
-    fun googleUrl(@RequestParam(required = false) platform: String?): ResponseEntity<Any> = try {
-        ResponseEntity.ok(oauth.googleAuthUrl(platform))
+    fun googleUrl(
+        @RequestParam(required = false) platform: String?,
+        @RequestParam(required = false) state: String?
+    ): ResponseEntity<Any> = try {
+        ResponseEntity.ok(oauth.googleAuthUrl(platform, state))
     } catch (e: Exception) {
         ResponseEntity.internalServerError().body(mapOf("error" to (e.message ?: "Failed")))
     }
@@ -60,8 +63,8 @@ class MailController(
         if (code.isNullOrBlank()) return ResponseEntity.internalServerError().body("Authentication failed")
         return try {
             val (tokens, userInfo) = oauth.exchangeGoogleCode(code)
-            if (state == OAuthService.ANDROID_OAUTH_STATE) {
-                ok(androidCallbackPage("google", tokens, userInfo))
+            if (oauth.isAndroidState(state)) {
+                ok(androidCallbackPage("google", tokens, userInfo, state!!))
             } else {
                 ok(webCallbackPage("GOOGLE_AUTH_SUCCESS", tokens, userInfo))
             }
@@ -74,8 +77,11 @@ class MailController(
     // -------------------------------------------------------------- Microsoft
 
     @GetMapping("/auth/microsoft/url")
-    fun microsoftUrl(@RequestParam(required = false) platform: String?): ResponseEntity<Any> = try {
-        ResponseEntity.ok(oauth.microsoftAuthUrl(platform))
+    fun microsoftUrl(
+        @RequestParam(required = false) platform: String?,
+        @RequestParam(required = false) state: String?
+    ): ResponseEntity<Any> = try {
+        ResponseEntity.ok(oauth.microsoftAuthUrl(platform, state))
     } catch (e: Exception) {
         ResponseEntity.internalServerError().body(mapOf("error" to (e.message ?: "Failed")))
     }
@@ -88,8 +94,8 @@ class MailController(
         if (code.isNullOrBlank()) return ResponseEntity.internalServerError().body("Authentication failed")
         return try {
             val (tokens, userInfo) = oauth.exchangeMicrosoftCode(code)
-            if (state == OAuthService.ANDROID_OAUTH_STATE) {
-                ok(androidCallbackPage("microsoft", tokens, userInfo))
+            if (oauth.isAndroidState(state)) {
+                ok(androidCallbackPage("microsoft", tokens, userInfo, state!!))
             } else {
                 ok(webCallbackPage("MICROSOFT_AUTH_SUCCESS", tokens, userInfo))
             }
@@ -288,12 +294,19 @@ class MailController(
     """.trimIndent()
 
     /** Returns the tokens to the Android app through its deep link. */
-    private fun androidCallbackPage(provider: String, tokens: Map<String, Any>, userInfo: Map<String, Any>): String {
+    private fun androidCallbackPage(
+        provider: String,
+        tokens: Map<String, Any>,
+        userInfo: Map<String, Any>,
+        state: String
+    ): String {
         val payload = java.net.URLEncoder.encode(
             json.writeValueAsString(mapOf("tokens" to tokens, "userInfo" to userInfo)),
             Charsets.UTF_8
         )
-        val deepLink = "${OAuthService.ANDROID_DEEP_LINK}?provider=$provider&payload=$payload"
+        // State round-trips so the app can verify the reply belongs to its
+        // request (M-2). The charset is validated upstream — URL-safe.
+        val deepLink = "${OAuthService.ANDROID_DEEP_LINK}?provider=$provider&state=$state&payload=$payload"
         // JSON-encode the link for the inline script, exactly like the old page.
         val deepLinkJs = json.writeValueAsString(deepLink)
         return """

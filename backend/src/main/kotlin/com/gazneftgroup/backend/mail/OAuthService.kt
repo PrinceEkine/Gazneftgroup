@@ -17,7 +17,28 @@ import java.net.URLEncoder
 class OAuthService(private val config: AppConfig) {
 
     private val log = LoggerFactory.getLogger(javaClass)
-    private val http: RestClient = RestClient.builder().build()
+    // M-1: a stalled upstream must never hold a request thread forever.
+    private val http: RestClient = RestClient.builder()
+        .requestFactory(
+            org.springframework.http.client.SimpleClientHttpRequestFactory().apply {
+                setConnectTimeout(java.time.Duration.ofSeconds(10))
+                setReadTimeout(java.time.Duration.ofSeconds(30))
+            }
+        )
+        .build()
+
+    private val stateRegex = Regex("^[A-Za-z0-9_-]{8,128}$")
+
+    /**
+     * True for the legacy fixed Android marker and for per-request nonces
+     * the app generates (M-2 fix). Anything else falls back to the web flow.
+     * The value is only ever a branch decision plus a deeplink parameter —
+     * never executed — and the charset keeps it URL/HTML safe.
+     */
+    fun isAndroidState(state: String?): Boolean = state != null && stateRegex.matches(state)
+
+    fun validStateOrDefault(state: String?): String =
+        if (isAndroidState(state)) state!! else ANDROID_OAUTH_STATE
 
     companion object {
         const val ANDROID_OAUTH_STATE = "gnmail-android"
@@ -32,7 +53,7 @@ class OAuthService(private val config: AppConfig) {
 
     // ---------------------------------------------------------------- Google
 
-    fun googleAuthUrl(platform: String?): Map<String, String> {
+    fun googleAuthUrl(platform: String?, state: String?): Map<String, String> {
         val clientId = config.googleClientId
             ?: throw IllegalStateException("Missing Google OAuth credentials in environment variables")
         val redirectUri = "${config.appUrl}/api/auth/google/callback"
@@ -49,7 +70,7 @@ class OAuthService(private val config: AppConfig) {
             "prompt" to "consent",
             "scope" to scope
         )
-        if (platform == "android") params["state"] = ANDROID_OAUTH_STATE
+        if (platform == "android") params["state"] = validStateOrDefault(state)
         return mapOf("url" to "$GOOGLE_AUTH_URL?${formEncode(params)}")
     }
 
@@ -101,7 +122,7 @@ class OAuthService(private val config: AppConfig) {
 
     // ------------------------------------------------------------- Microsoft
 
-    fun microsoftAuthUrl(platform: String?): Map<String, String> {
+    fun microsoftAuthUrl(platform: String?, state: String?): Map<String, String> {
         val clientId = config.microsoftClientId
             ?: throw IllegalStateException("Missing MICROSOFT_CLIENT_ID")
         val redirectUri = "${config.appUrl}/api/auth/microsoft/callback"
@@ -121,7 +142,7 @@ class OAuthService(private val config: AppConfig) {
             "scope" to scope,
             "prompt" to "consent"
         )
-        if (platform == "android") params["state"] = ANDROID_OAUTH_STATE
+        if (platform == "android") params["state"] = validStateOrDefault(state)
         return mapOf("url" to "$MICROSOFT_AUTH_URL?${formEncode(params)}")
     }
 

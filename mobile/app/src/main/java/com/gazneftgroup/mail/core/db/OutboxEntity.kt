@@ -26,6 +26,7 @@ data class OutboxEntity(
     val createdAt: Long,           // epoch millis
     val lastError: String? = null, // why the last attempt failed, if any
     val attempts: Int = 0,
+    val replyTo: String? = null,
 )
 
 @Dao

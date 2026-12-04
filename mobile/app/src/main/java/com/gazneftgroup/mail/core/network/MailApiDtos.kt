@@ -147,3 +147,23 @@ data class ListFoldersResponse(
     val folders: List<ListedFolderDto> = emptyList(),
     val error: String? = null,
 )
+
+@Serializable
+data class AuthUrlResponse(
+    val url: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class TestConnectionConfig(
+    val host: String,
+    val port: Int,
+    val user: String,
+    val pass: String,
+)
+
+@Serializable
+data class TestConnectionRequest(
+    val config: TestConnectionConfig,
+    val type: String,              // "imap" | "smtp"
+)

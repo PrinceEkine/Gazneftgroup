@@ -60,9 +60,15 @@ class MailFolderTest {
     @Test
     fun `drawer order matches Gmail`() {
         assertEquals(
-            listOf(MailFolder.Inbox, MailFolder.Outbox, MailFolder.Sent, MailFolder.Drafts),
+            listOf(MailFolder.Inbox, MailFolder.Outbox, MailFolder.Sent, MailFolder.Drafts, MailFolder.Snoozed),
             MailFolder.main,
         )
         assertEquals(listOf(MailFolder.Trash, MailFolder.Spam), MailFolder.moreStandard)
+    }
+
+    @Test
+    fun `snoozed is local-only with its own wire name`() {
+        assertEquals("Snoozed", MailFolder.Snoozed.label)
+        assertEquals(MailFolder.Snoozed, MailFolder.fromWire("SNOOZED"))
     }
 }

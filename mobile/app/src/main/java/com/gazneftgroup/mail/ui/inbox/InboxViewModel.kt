@@ -41,6 +41,8 @@ class InboxViewModel @Inject constructor(
 
     private val selectedAccountId = MutableStateFlow<String?>(null)
     private val selectedFolder = MutableStateFlow<MailFolder>(MailFolder.Inbox)
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
     /** Loaded (non-standard) folders for the selected account. */
     private val extraFolders = MutableStateFlow<List<MailFolder>>(emptyList())
@@ -66,15 +68,12 @@ class InboxViewModel @Inject constructor(
                 null to MailFolder.Inbox,
             )
 
-    /**
-     * Paged messages for the current (account, folder); Room-backed,
-     * offline-first. Outbox is local-only so it emits no pages — the
-     * drawer content switches to [outbox] instead.
-     */
-    val messages: Flow<PagingData<EmailMessage>> = selection
-        .flatMapLatest { (accountId, folder) ->
+    val messages: Flow<PagingData<EmailMessage>> = combine(selection, _searchQuery) { s, q ->
+        Triple(s.first, s.second, q)
+    }
+        .flatMapLatest { (accountId, folder, query) ->
             if (accountId == null || folder is MailFolder.Outbox) emptyFlow()
-            else messageRepository.pagedMessages(accountId, folder)
+            else messageRepository.pagedMessages(accountId, folder, query.trim())
         }
         .cachedIn(viewModelScope) // survives rotation without refetching
 
@@ -100,6 +99,13 @@ class InboxViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
+    val snoozedCount: StateFlow<Int> = selectedAccountId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(0)
+            else messageRepository.observeSnoozedCount(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
     init {
         // Refresh the loaded folder list whenever the account changes. A
         // failed LIST still leaves the standard folders working, so errors
@@ -119,6 +125,10 @@ class InboxViewModel @Inject constructor(
 
     fun selectFolder(folder: MailFolder) {
         selectedFolder.value = folder
+    }
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
     }
 
     fun markRead(message: EmailMessage) {

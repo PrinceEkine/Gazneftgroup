@@ -11,8 +11,32 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface MessageDao {
 
-    @Query("SELECT * FROM messages WHERE accountId = :accountId AND folder = :folder ORDER BY date DESC")
-    fun pagingSource(accountId: String, folder: String): PagingSource<Int, MessageEntity>
+    @Query(
+        """SELECT * FROM messages WHERE accountId = :accountId AND folder = :folder
+           AND (folder != 'INBOX' OR snoozedUntil = 0 OR snoozedUntil < :now)
+           ORDER BY date DESC"""
+    )
+    fun pagingSource(accountId: String, folder: String, now: Long): PagingSource<Int, MessageEntity>
+
+    @Query(
+        """SELECT * FROM messages WHERE accountId = :accountId AND snoozedUntil >= :now
+           ORDER BY date DESC"""
+    )
+    fun pagingSnoozed(accountId: String, now: Long): PagingSource<Int, MessageEntity>
+
+    @Query(
+        """SELECT * FROM messages WHERE accountId = :accountId AND folder = :folder
+           AND (subject LIKE :likePattern ESCAPE '\' OR fromAddress LIKE :likePattern ESCAPE '\'
+                OR toAddress LIKE :likePattern ESCAPE '\')
+           ORDER BY date DESC"""
+    )
+    fun pagingSearch(accountId: String, folder: String, likePattern: String): PagingSource<Int, MessageEntity>
+
+    @Query("UPDATE messages SET snoozedUntil = :until WHERE id = :id")
+    suspend fun setSnoozed(id: String, until: Long)
+
+    @Query("SELECT COUNT(*) FROM messages WHERE accountId = :accountId AND snoozedUntil >= :now")
+    fun observeSnoozedCount(accountId: String, now: Long): Flow<Int>
 
     @Query("SELECT * FROM messages WHERE id = :id")
     fun observeMessage(id: String): Flow<MessageEntity?>
@@ -48,6 +72,9 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE accountId = :accountId")
     suspend fun clearAccount(accountId: String)
 
-    @Query("SELECT COUNT(*) FROM messages WHERE accountId = :accountId AND folder = :folder AND isRead = 0")
-    fun observeUnreadCount(accountId: String, folder: String): Flow<Int>
+    @Query(
+        """SELECT COUNT(*) FROM messages WHERE accountId = :accountId AND folder = :folder AND isRead = 0
+           AND (folder != 'INBOX' OR snoozedUntil = 0 OR snoozedUntil < :now)"""
+    )
+    fun observeUnreadCount(accountId: String, folder: String, now: Long): Flow<Int>
 }

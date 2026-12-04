@@ -32,7 +32,8 @@ data class MessageEntity(
     val body: String,
     val isRead: Boolean,
     val hasAttachments: Boolean,
-    val bodyFetched: Boolean,            // envelope-only rows fetch body on open
+    val bodyFetched: Boolean,
+    val snoozedUntil: Long = 0,
 )
 
 fun MessageEntity.toDomain() = EmailMessage(
@@ -48,4 +49,5 @@ fun MessageEntity.toDomain() = EmailMessage(
     isRead = isRead,
     folder = MailFolder.fromWire(folder),
     hasAttachments = hasAttachments,
+    snoozedUntil = snoozedUntil,
 )

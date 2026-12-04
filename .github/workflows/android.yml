@@ -29,6 +29,11 @@ jobs:
     name: Build & test
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # NOTE: `secrets.*` is rejected inside `if:` expressions at parse time
+    # ("Invalid workflow file", zero jobs started), so the optional secrets
+    # are exposed as job env and the step conditions below test `env.*`.
+    env:
+      GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
     defaults:
       run:
         working-directory: mobile
@@ -53,7 +58,7 @@ jobs:
       # Optional: override the committed google-services.json from a secret
       # (base64 of the file). Lets forks/CI use a different Firebase project.
       - name: Restore google-services.json from secret
-        if: ${{ secrets.GOOGLE_SERVICES_JSON_B64 != '' }}
+        if: ${{ env.GOOGLE_SERVICES_JSON_B64 != '' }}
         env:
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: echo "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
@@ -86,6 +91,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # Same as above: keep `secrets.*` out of `if:` expressions.
+    env:
+      GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+      ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
     defaults:
       run:
         working-directory: mobile
@@ -108,7 +117,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Restore google-services.json from secret
-        if: ${{ secrets.GOOGLE_SERVICES_JSON_B64 != '' }}
+        if: ${{ env.GOOGLE_SERVICES_JSON_B64 != '' }}
         env:
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: echo "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
@@ -117,7 +126,7 @@ jobs:
       # ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD as repository secrets.
       # Without them the job still produces an unsigned release build.
       - name: Decode signing keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+        if: ${{ env.ANDROID_KEYSTORE_B64 != '' }}
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"

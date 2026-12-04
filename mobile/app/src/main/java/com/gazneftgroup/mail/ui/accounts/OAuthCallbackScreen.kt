@@ -74,9 +74,9 @@ class OAuthCallbackViewModel @Inject constructor(
             _uiState.value = OAuthCallbackUiState.Error(
                 "This sign-in reply doesn't match your request. Please try connecting again."
             )
-            return
+        } else {
+            handle(provider, payload)
         }
-        handle(provider, payload)
     }
 
     fun retry(provider: String?, payload: String?) {

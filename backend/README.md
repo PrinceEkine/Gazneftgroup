@@ -170,6 +170,12 @@ reason. No HTTP hop, same outcome as the old function.
 
 ## Deploy
 
+Fastest path is the Render Blueprint at the repo root (`render.yaml`):
+Render Dashboard → New → Blueprint → select this repo → Apply, fill in the
+two Google OAuth values when prompted, and the backend goes live at
+`https://gnmail-backend.onrender.com` (visit `/healthz` before a demo to
+wake it — free-tier services sleep when idle).
+
 Any jar host works (Railway, Render, Fly.io, Cloud Run):
 
 ```bash

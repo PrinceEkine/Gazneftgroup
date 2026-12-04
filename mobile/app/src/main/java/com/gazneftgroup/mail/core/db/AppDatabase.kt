@@ -7,7 +7,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [MessageEntity::class, SyncStateEntity::class, OutboxEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -38,6 +38,13 @@ abstract class AppDatabase : RoomDatabase() {
                     "CREATE INDEX IF NOT EXISTS `index_outbox_accountId_createdAt` " +
                         "ON `outbox` (`accountId`, `createdAt`)"
                 )
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `snoozedUntil` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `outbox` ADD COLUMN `replyTo` TEXT")
             }
         }
     }

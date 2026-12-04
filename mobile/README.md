@@ -49,8 +49,7 @@ Key decisions (why this scales to ~1M users):
 2. Open the `mobile/` folder in Android Studio (Ladybug+), let Gradle sync.
 3. Both debug and release builds call the Netlify proxy
    (`https://gazneftgroup.netlify.app`). To test against a server on your PC
-   from the emulator, change the debug `API_BASE_URL` in `app/build.gradle.kts`
-   to `http://10.0.2.2:3000`.
+   from the emulator, build with `-PAPI_BASE_URL=http://10.0.2.2:3000`.
 
 ### Google sign-in (one-time, Firebase console)
 
@@ -75,8 +74,38 @@ SHA-256: 2C:D9:7C:FE:72:99:1E:A2:E2:29:1B:B4:54:79:D1:45:E7:10:9C:7C:3E:56:9B:EF
 
 Release builds need the release keystore's SHA-1 added the same way.
 
+## Release builds
+
+Release is the shippable build: R8 minification, resource shrinking, and —
+when a keystore is configured — Play-Store-ready signing.
+
+1. **Create the keystore once** (keep the file and passwords in a safe
+   place; the keystore is never committed):
+   ```
+   keytool -genkeypair -v -keystore gnmail-release.jks -alias gnmail \
+     -keyalg RSA -keysize 2048 -validity 10000
+   ```
+2. **Build signed locally:**
+   ```
+   ./gradlew assembleRelease bundleRelease \
+     "-PGN_KEYSTORE_PATH=/path/to/gnmail-release.jks" \
+     -PGN_KEYSTORE_PASSWORD=… -PGN_KEY_ALIAS=gnmail -PGN_KEY_PASSWORD=…
+   ```
+   Without the keystore flags the same command still builds, but unsigned
+   (fine for verification, not for the Play Store).
+3. **Outputs:** `app/build/outputs/apk/release/*.apk` (direct install) and
+   `app/build/outputs/bundle/release/*.aab` (upload this one to the Play
+   Console).
+4. **Versions:** `-PVERSION_NAME=1.2.3 -PVERSION_CODE=42`. CI sets these
+   from the git tag automatically (tag `v1.2.3` → version `1.2.3`).
+5. **After signing:** print the release SHA-1
+   (`keytool -list -v -keystore gnmail-release.jks`) and add it as a
+   fingerprint in the Firebase console (same steps as above), or Google
+   sign-in fails on release builds.
+
 ## Tests
 
 ```
-./gradlew testDebugUnitTest
+./gradlew testDebugUnitTest        # unit tests (Room, crypto, folders, OAuth parsing, …)
+./gradlew assembleRelease          # release build check (unsigned unless a keystore is given)
 ```

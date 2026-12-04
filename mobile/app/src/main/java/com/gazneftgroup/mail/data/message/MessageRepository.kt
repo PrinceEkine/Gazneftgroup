@@ -37,31 +37,61 @@ class MessageRepository @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
 
-    /** Paged, offline-first message list for one folder of one account. */
     @OptIn(ExperimentalPagingApi::class)
-    fun pagedMessages(accountId: String, folder: MailFolder): Flow<PagingData<EmailMessage>> =
-        Pager(
-            config = PagingConfig(
-                pageSize = 25,
-                prefetchDistance = 10,
-                initialLoadSize = 25,
-                enablePlaceholders = false,
-            ),
-            remoteMediator = MessageRemoteMediator(
-                accountId = accountId,
-                folder = folder.wireName,
-                api = api,
-                db = db,
-                accountRepository = accountRepository,
-            ),
-            pagingSourceFactory = { db.messageDao().pagingSource(accountId, folder.wireName) },
-        ).flow.map { pagingData -> pagingData.map { it.toDomain() } }
+    fun pagedMessages(
+        accountId: String,
+        folder: MailFolder,
+        query: String = "",
+        now: Long = System.currentTimeMillis(),
+    ): Flow<PagingData<EmailMessage>> {
+        val config = PagingConfig(
+            pageSize = 25,
+            prefetchDistance = 10,
+            initialLoadSize = 25,
+            enablePlaceholders = false,
+        )
+        val pager = when {
+            folder is MailFolder.Snoozed -> Pager(config = config) {
+                db.messageDao().pagingSnoozed(accountId, now)
+            }
+            query.isNotBlank() -> {
+                val pattern = searchPattern(query)
+                Pager(config = config) {
+                    db.messageDao().pagingSearch(accountId, folder.wireName, pattern)
+                }
+            }
+            else -> Pager(
+                config = config,
+                remoteMediator = MessageRemoteMediator(
+                    accountId = accountId,
+                    folder = folder.wireName,
+                    api = api,
+                    db = db,
+                    accountRepository = accountRepository,
+                ),
+                pagingSourceFactory = { db.messageDao().pagingSource(accountId, folder.wireName, now) },
+            )
+        }
+        return pager.flow.map { pagingData -> pagingData.map { it.toDomain() } }
+    }
+
+    fun searchPattern(raw: String): String {
+        val escaped = raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return "%$escaped%"
+    }
 
     fun observeMessage(messageId: String): Flow<EmailMessage?> =
         db.messageDao().observeMessage(messageId).map { it?.toDomain() }
 
     fun observeUnreadCount(accountId: String, folder: MailFolder): Flow<Int> =
-        db.messageDao().observeUnreadCount(accountId, folder.wireName)
+        db.messageDao().observeUnreadCount(accountId, folder.wireName, System.currentTimeMillis())
+
+    fun observeSnoozedCount(accountId: String): Flow<Int> =
+        db.messageDao().observeSnoozedCount(accountId, System.currentTimeMillis())
+
+    suspend fun setSnoozed(messageId: String, until: Long): Unit = withContext(ioDispatcher) {
+        db.messageDao().setSnoozed(messageId, until)
+    }
 
     /** Fetches the full body once and caches it; cached bodies are never refetched. */
     suspend fun ensureBody(message: EmailMessage): AppResult<Unit> = withContext(ioDispatcher) {
@@ -161,6 +191,7 @@ class MessageRepository @Inject constructor(
                     createdAt = System.currentTimeMillis(),
                     lastError = error,
                     attempts = 0,
+                    replyTo = email.replyTo,
                 )
             )
         }
@@ -179,6 +210,7 @@ class MessageRepository @Inject constructor(
                 to = entry.to,
                 subject = entry.subject,
                 body = entry.body,
+                replyTo = entry.replyTo,
             )
         )
         when (result) {
@@ -201,6 +233,7 @@ class MessageRepository @Inject constructor(
                     to = entry.to,
                     subject = entry.subject,
                     body = entry.body,
+                    replyTo = entry.replyTo,
                 )
             )
             when (result) {
@@ -223,6 +256,7 @@ class MessageRepository @Inject constructor(
         createdAt = createdAt,
         lastError = lastError,
         attempts = attempts,
+        replyTo = replyTo,
     )
 
     private inline fun <T> runApi(block: () -> T): AppResult<T> =

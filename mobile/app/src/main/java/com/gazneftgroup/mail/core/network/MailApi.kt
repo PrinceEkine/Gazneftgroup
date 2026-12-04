@@ -1,7 +1,9 @@
 package com.gazneftgroup.mail.core.network
 
 import retrofit2.http.Body
+import retrofit2.http.GET
 import retrofit2.http.POST
+import retrofit2.http.Query
 
 interface MailApi {
 
@@ -19,4 +21,13 @@ interface MailApi {
 
     @POST("api/list-folders")
     suspend fun listFolders(@Body request: ListFoldersRequest): ListFoldersResponse
+
+    @GET("api/auth/google/url")
+    suspend fun googleAuthUrl(@Query("platform") platform: String = "android"): AuthUrlResponse
+
+    @GET("api/auth/microsoft/url")
+    suspend fun microsoftAuthUrl(@Query("platform") platform: String = "android"): AuthUrlResponse
+
+    @POST("api/test-connection")
+    suspend fun testConnection(@Body request: TestConnectionRequest): SimpleSuccessResponse
 }

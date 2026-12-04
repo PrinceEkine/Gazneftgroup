@@ -15,9 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Reply
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -27,12 +30,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.gazneftgroup.mail.domain.model.MailFolder
+import com.gazneftgroup.mail.ui.util.SnoozeTimes
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -88,6 +96,12 @@ class MessageDetailViewModel @Inject constructor(
                 .onError { _error.value = it.userMessage }
         }
     }
+
+    fun setSnoozed(until: Long) {
+        viewModelScope.launch {
+            message.value?.let { messageRepository.setSnoozed(it.id, until) }
+        }
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -100,6 +114,61 @@ fun MessageDetailScreen(
 ) {
     val message by viewModel.message.collectAsState()
     val error by viewModel.error.collectAsState()
+    var snoozeOpen by remember { mutableStateOf(false) }
+    val isSnoozed = (message?.snoozedUntil ?: 0) > System.currentTimeMillis()
+    val snoozeVisible = message?.folder is MailFolder.Inbox || isSnoozed
+
+    if (snoozeOpen) {
+        val view = androidx.compose.ui.platform.LocalView.current
+        val confirm = { view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY) }
+        val options = remember { SnoozeTimes.options(System.currentTimeMillis()) }
+        AlertDialog(
+            onDismissRequest = { snoozeOpen = false },
+            title = { Text(if (isSnoozed) "Snoozed" else "Snooze until…") },
+            text = {
+                Column {
+                    options.forEach { option ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    confirm()
+                                    viewModel.setSnoozed(option.until)
+                                    snoozeOpen = false
+                                }
+                                .padding(vertical = 10.dp),
+                        ) {
+                            Text(option.label, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                MailFormat.fullDate(option.until),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (isSnoozed) {
+                        Text(
+                            "Unsnooze",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    confirm()
+                                    viewModel.setSnoozed(0)
+                                    snoozeOpen = false
+                                }
+                                .padding(vertical = 12.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { snoozeOpen = false }) { Text("Cancel") }
+            },
+        )
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
@@ -109,6 +178,18 @@ fun MessageDetailScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    if (snoozeVisible) {
+                        IconButton(onClick = { snoozeOpen = true }) {
+                            Icon(
+                                Icons.Outlined.Schedule,
+                                contentDescription = if (isSnoozed) "Snoozed — change" else "Snooze",
+                                tint = if (isSnoozed) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(

@@ -69,13 +69,14 @@ data class ComposeUiState(
     val to: String = "",
     val subject: String = "",
     val body: String = "",
+    val replyTo: String = "",
     val isSending: Boolean = false,
     val sent: Boolean = false,
     val queued: Boolean = false,
     val error: String? = null,
 ) {
     val canSend: Boolean get() = to.isNotBlank() && !isSending
-    val hasContent: Boolean get() = to.isNotBlank() || subject.isNotBlank() || body.isNotBlank()
+    val hasContent: Boolean get() = to.isNotBlank() || subject.isNotBlank() || body.isNotBlank() || replyTo.isNotBlank()
 }
 
 @HiltViewModel
@@ -98,6 +99,7 @@ class ComposeEmailViewModel @Inject constructor(
     fun onToChanged(value: String) = _uiState.update { it.copy(to = value) }
     fun onSubjectChanged(value: String) = _uiState.update { it.copy(subject = value) }
     fun onBodyChanged(value: String) = _uiState.update { it.copy(body = value) }
+    fun onReplyToChanged(value: String) = _uiState.update { it.copy(replyTo = value) }
 
     fun send() {
         val state = _uiState.value
@@ -110,6 +112,7 @@ class ComposeEmailViewModel @Inject constructor(
                 subject = state.subject,
                 // Plain text composed on mobile; preserve line breaks as HTML.
                 body = state.body.replace("\n", "<br>"),
+                replyTo = state.replyTo.trim().ifBlank { null },
             )
             when (val result = messageRepository.send(email)) {
                 is AppResult.Success -> _uiState.update { it.copy(isSending = false, sent = true) }
@@ -140,9 +143,13 @@ fun ComposeEmailScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     var confirmDiscard by remember { mutableStateOf(false) }
+    val view = androidx.compose.ui.platform.LocalView.current
 
     LaunchedEffect(uiState.sent) {
-        if (uiState.sent) onDone()
+        if (uiState.sent) {
+            view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            onDone()
+        }
     }
 
     val requestClose = {
@@ -251,6 +258,17 @@ fun ComposeEmailScreen(
                 placeholder = "",
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.Sentences,
+                    imeAction = ImeAction.Next,
+                ),
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HeaderField(
+                label = "Reply-To",
+                value = uiState.replyTo,
+                onValueChange = viewModel::onReplyToChanged,
+                placeholder = "Optional",
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
                     imeAction = ImeAction.Next,
                 ),
             )

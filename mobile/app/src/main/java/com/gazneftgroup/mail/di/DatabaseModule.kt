@@ -20,10 +20,7 @@ object DatabaseModule {
     @Provides @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, "gnmail.db")
-            // Messages are rebuildable cache, but the outbox is unsent user
-            // mail: it always ships an explicit migration (MIGRATION_1_2) so
-            // the destructive fallback below never wipes it.
-            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
             .fallbackToDestructiveMigration()
             .build()
 

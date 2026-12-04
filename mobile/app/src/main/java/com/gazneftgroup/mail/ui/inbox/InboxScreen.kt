@@ -20,15 +20,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Attachment
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Drafts
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Inbox
@@ -37,6 +41,9 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Outbox
 import androidx.compose.material.icons.outlined.Report
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -50,8 +57,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,6 +77,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -84,7 +94,6 @@ import com.gazneftgroup.mail.domain.model.EmailAccount
 import com.gazneftgroup.mail.domain.model.EmailMessage
 import com.gazneftgroup.mail.domain.model.MailFolder
 import com.gazneftgroup.mail.domain.model.QueuedEmail
-import com.gazneftgroup.mail.ui.components.BrandMark
 import com.gazneftgroup.mail.ui.components.EmptyState
 import com.gazneftgroup.mail.ui.components.SenderAvatar
 import com.gazneftgroup.mail.ui.components.ShimmerInboxRow
@@ -92,35 +101,33 @@ import com.gazneftgroup.mail.ui.theme.BrandColors
 import com.gazneftgroup.mail.ui.util.MailFormat
 import kotlinx.coroutines.launch
 
-/**
- * Gmail-style mail screen. A navigation drawer holds the folders — Inbox,
- * Outbox, Sent, Drafts, then Trash, Spam and the account's loaded folders
- * under "More". The app bar carries the folder name as the title and the
- * active mailbox underneath; tapping it switches accounts. The list is
- * avatar + two lines + snippet, with inset dividers, and the only colour
- * on screen is the unread marker and the FAB.
- */
+/** Gmail-style mail screen: drawer folders, account switcher, avatar list with snippets. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InboxScreen(
     onOpenMessage: (String) -> Unit,
     onCompose: (accountId: String) -> Unit,
+    onManageAccounts: () -> Unit,
+    onAddAccount: () -> Unit,
+    onSettings: () -> Unit,
+    onHelp: () -> Unit,
     onSignOut: () -> Unit,
     viewModel: InboxViewModel = hiltViewModel(),
 ) {
     val accounts by viewModel.accounts.collectAsState()
     val selection by viewModel.selection.collectAsState()
+    val searchQuery by viewModel.searchQuery.collectAsState()
     val messages = viewModel.messages.collectAsLazyPagingItems()
     val moreFolders by viewModel.moreFolders.collectAsState()
     val outbox by viewModel.outbox.collectAsState()
     val outboxCount by viewModel.outboxCount.collectAsState()
     val inboxUnread by viewModel.inboxUnread.collectAsState()
+    val snoozedCount by viewModel.snoozedCount.collectAsState()
     val (selectedAccountId, selectedFolder) = selection
     val selectedAccount = accounts.firstOrNull { it.id == selectedAccountId }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    var moreOpen by remember { mutableStateOf(true) }
     val closeDrawer = { scope.launch { drawerState.close() } }
 
     val listState = rememberLazyListState()
@@ -135,54 +142,125 @@ fun InboxScreen(
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet {
-                DrawerHeader(account = selectedAccount)
-                MailFolder.main.forEach { folder ->
-                    val badge = when (folder) {
-                        is MailFolder.Inbox -> inboxUnread
-                        is MailFolder.Outbox -> outboxCount
-                        else -> 0
-                    }
-                    NavigationDrawerItem(
-                        label = { Text(folder.label) },
-                        selected = folder == selectedFolder,
-                        icon = { Icon(folderIcon(folder), contentDescription = null) },
-                        badge = {
-                            if (badge > 0) {
-                                Text(
-                                    text = if (badge > 99) "99+" else badge.toString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        },
-                        onClick = {
-                            viewModel.selectFolder(folder)
-                            closeDrawer()
-                        },
-                    )
-                }
-                NavigationDrawerItem(
-                    label = { Text(if (moreOpen) "Less" else "More") },
-                    selected = false,
-                    icon = {
-                        Icon(
-                            if (moreOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                            contentDescription = null,
+            ModalDrawerSheet(
+                drawerContainerColor = MaterialTheme.colorScheme.surface,
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
+                    item {
+                        Text(
+                            text = "GNmail",
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                brush = Brush.horizontalGradient(
+                                    listOf(BrandColors.Blue, BrandColors.Cyan)
+                                ),
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            modifier = Modifier.padding(start = 28.dp, top = 20.dp, bottom = 12.dp),
                         )
-                    },
-                    onClick = { moreOpen = !moreOpen },
-                )
-                if (moreOpen) {
-                    moreFolders.forEach { folder ->
-                        NavigationDrawerItem(
-                            label = { Text(folder.label) },
+                    }
+                    items(MailFolder.main, key = { "main:${it.wireName}" }) { folder ->
+                        val badge = when (folder) {
+                            is MailFolder.Inbox -> inboxUnread
+                            is MailFolder.Outbox -> outboxCount
+                            is MailFolder.Snoozed -> snoozedCount
+                            else -> 0
+                        }
+                        GmailDrawerItem(
+                            label = folder.label,
+                            icon = folderIcon(folder),
                             selected = folder == selectedFolder,
-                            icon = { Icon(folderIcon(folder), contentDescription = null) },
+                            badge = when {
+                                badge <= 0 -> null
+                                folder is MailFolder.Inbox -> "$badge new"
+                                badge > 99 -> "99+"
+                                else -> badge.toString()
+                            },
                             onClick = {
                                 viewModel.selectFolder(folder)
                                 closeDrawer()
+                            },
+                        )
+                    }
+                    item { DrawerSectionHeader("All labels") }
+                    items(moreFolders, key = { "more:${it.wireName}" }) { folder ->
+                        GmailDrawerItem(
+                            label = folder.label,
+                            icon = folderIcon(folder),
+                            selected = folder == selectedFolder,
+                            badge = null,
+                            onClick = {
+                                viewModel.selectFolder(folder)
+                                closeDrawer()
+                            },
+                        )
+                    }
+                    item { DrawerSectionHeader("Accounts (${accounts.size}/20)") }
+                    items(accounts, key = { "account:${it.id}" }) { account ->
+                        GmailDrawerItem(
+                            label = account.label.ifBlank { account.email },
+                            colorDot = parseAccountColor(account.color),
+                            selected = account.id == selectedAccountId,
+                            badge = null,
+                            onClick = {
+                                viewModel.selectAccount(account.id)
+                                closeDrawer()
+                            },
+                        )
+                    }
+                    item {
+                        GmailDrawerItem(
+                            label = "Manage accounts",
+                            icon = Icons.Outlined.MailOutline,
+                            selected = false,
+                            badge = null,
+                            onClick = {
+                                closeDrawer()
+                                onManageAccounts()
+                            },
+                        )
+                    }
+                    item {
+                        GmailDrawerItem(
+                            label = "Add account",
+                            icon = Icons.Outlined.Add,
+                            selected = false,
+                            badge = "New",
+                            onClick = {
+                                closeDrawer()
+                                onAddAccount()
+                            },
+                        )
+                    }
+                    item {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    }
+                    item {
+                        GmailDrawerItem(
+                            label = "Settings",
+                            icon = Icons.Outlined.Settings,
+                            selected = false,
+                            badge = null,
+                            onClick = {
+                                closeDrawer()
+                                onSettings()
+                            },
+                        )
+                    }
+                    item {
+                        GmailDrawerItem(
+                            label = "Help & feedback",
+                            icon = Icons.AutoMirrored.Outlined.HelpOutline,
+                            selected = false,
+                            badge = null,
+                            onClick = {
+                                closeDrawer()
+                                onHelp()
                             },
                         )
                     }
@@ -275,6 +353,46 @@ fun InboxScreen(
                         ),
                         scrollBehavior = scrollBehavior,
                     )
+                    if (!isOutbox && accounts.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = viewModel::setSearchQuery,
+                            placeholder = { Text("Search messages…") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.setSearchQuery("") }) {
+                                        Icon(
+                                            Icons.Outlined.Close,
+                                            contentDescription = "Clear search",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(24.dp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             },
@@ -297,7 +415,10 @@ fun InboxScreen(
                     EmptyState(
                         icon = Icons.Outlined.MailOutline,
                         title = "No mailbox linked",
-                        body = "Link a Gmail, Outlook or IMAP mailbox from the GNmail web app. It will appear here.",
+                        body = "Link your Gmail, Outlook, Yahoo, iCloud or any IMAP mailbox to start reading mail.",
+                        action = {
+                            OutlinedButton(onClick = onAddAccount) { Text("Add account") }
+                        },
                     )
                     return@Box
                 }
@@ -361,11 +482,31 @@ fun InboxScreen(
 
                             refresh is LoadState.NotLoading && messages.itemCount == 0 &&
                                 append.endOfPaginationReached -> item {
-                                EmptyState(
-                                    icon = Icons.Outlined.Inbox,
-                                    title = "No messages",
-                                    body = "New mail will appear here.",
-                                )
+                                if (searchQuery.isNotBlank()) {
+                                    EmptyState(
+                                        icon = Icons.Outlined.Search,
+                                        title = "No matches",
+                                        body = "Nothing in ${selectedFolder.label} matches “$searchQuery”.",
+                                    )
+                                } else if (selectedFolder is MailFolder.Snoozed) {
+                                    EmptyState(
+                                        icon = Icons.Outlined.Schedule,
+                                        title = "Nothing snoozed",
+                                        body = "Snoozed mail waits here until its time comes.",
+                                    )
+                                } else if (selectedFolder is MailFolder.Inbox) {
+                                    EmptyState(
+                                        icon = Icons.Outlined.Inbox,
+                                        title = "Inbox zero",
+                                        body = "Nothing left to do. Enjoy the calm.",
+                                    )
+                                } else {
+                                    EmptyState(
+                                        icon = Icons.Outlined.Inbox,
+                                        title = "No messages",
+                                        body = "New mail will appear here.",
+                                    )
+                                }
                             }
 
                             append is LoadState.Loading -> item { LoadingRow() }
@@ -391,32 +532,83 @@ private fun folderIcon(folder: MailFolder): ImageVector = when (folder) {
     is MailFolder.Outbox -> Icons.Outlined.Outbox
     is MailFolder.Sent -> Icons.AutoMirrored.Outlined.Send
     is MailFolder.Drafts -> Icons.Outlined.Drafts
+    is MailFolder.Snoozed -> Icons.Outlined.Schedule
     is MailFolder.Trash -> Icons.Outlined.Delete
     is MailFolder.Spam -> Icons.Outlined.Report
     is MailFolder.Custom -> Icons.Outlined.Folder
 }
 
 @Composable
-private fun DrawerHeader(account: EmailAccount?) {
-    Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp)) {
-        BrandMark(size = 40.dp)
-        Spacer(Modifier.height(12.dp))
+private fun DrawerSectionHeader(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 28.dp, top = 20.dp, bottom = 8.dp),
+    )
+}
+
+/** One drawer row: pill background when selected, icon or colour dot, count pill. */
+@Composable
+private fun GmailDrawerItem(
+    label: String,
+    icon: ImageVector? = null,
+    colorDot: Color? = null,
+    selected: Boolean,
+    badge: String?,
+    onClick: () -> Unit,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val selectedBrush = Brush.horizontalGradient(
+        listOf(primary.copy(alpha = 0.20f), MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f))
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .then(if (selected) Modifier.background(selectedBrush) else Modifier)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when {
+            icon != null -> Icon(
+                icon,
+                contentDescription = null,
+                tint = if (selected) primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
+            colorDot != null -> Box(
+                modifier = Modifier.size(22.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(modifier = Modifier.size(12.dp).background(colorDot, CircleShape))
+            }
+        }
+        Spacer(Modifier.width(16.dp))
         Text(
-            text = "GNmail",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) primary else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
-        if (account != null) {
+        if (badge != null) {
+            Spacer(Modifier.width(8.dp))
             Text(
-                text = account.email,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                text = badge,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = primary,
+                modifier = Modifier
+                    .background(primary.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
     }
-    HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
 }
 
 /** Queued unsent mail with per-row retry and delete. Deletion is confirmed. */
@@ -645,6 +837,26 @@ private fun MessageRow(message: EmailMessage, accountColor: Color?, onClick: () 
                     lineHeight = 18.sp,
                     modifier = Modifier.padding(top = 3.dp),
                 )
+            }
+            if (message.snoozedUntil > System.currentTimeMillis()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 6.dp),
+                ) {
+                    Icon(
+                        Icons.Outlined.Schedule,
+                        contentDescription = null,
+                        tint = blue,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Snoozed until ${MailFormat.listDate(message.snoozedUntil)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = blue,
+                    )
+                }
             }
         }
     }

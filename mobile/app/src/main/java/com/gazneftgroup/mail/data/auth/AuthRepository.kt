@@ -2,10 +2,14 @@ package com.gazneftgroup.mail.data.auth
 
 import com.gazneftgroup.mail.core.common.AppError
 import com.gazneftgroup.mail.core.common.AppResult
+import com.gazneftgroup.mail.core.db.AppDatabase
+import com.gazneftgroup.mail.domain.model.AgeBand
+import com.gazneftgroup.mail.domain.model.AgeGateState
 import com.gazneftgroup.mail.domain.model.UserProfile
 import android.util.Log
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
@@ -13,14 +17,29 @@ import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import javax.inject.Inject
 import javax.inject.Singleton
+
+sealed interface DeleteAccountOutcome {
+    data object Deleted : DeleteAccountOutcome
+    /** Cloud data and cache are gone, but the login needs a fresh sign-in to finish deleting. */
+    data object DataDeletedLoginExpired : DeleteAccountOutcome
+}
 
 /**
  * App sign-in via Firebase Auth. Firebase Auth is horizontally managed by
@@ -31,7 +50,10 @@ import javax.inject.Singleton
 class AuthRepository @Inject constructor(
     private val auth: FirebaseAuth,
     private val firestore: FirebaseFirestore,
+    private val db: AppDatabase,
 ) {
+
+    private val exportJson = Json { prettyPrint = true }
 
     val currentUser: UserProfile?
         get() = auth.currentUser?.let {
@@ -69,6 +91,57 @@ class AuthRepository @Inject constructor(
 
     fun signOut() = auth.signOut()
 
+    /** Signs out and wipes the on-device mail cache. */
+    suspend fun signOutAndClearCache() {
+        auth.signOut()
+        runCatching { withContext(Dispatchers.IO) { db.clearAllTables() } }
+    }
+
+    /** Deletes the Firebase account and signs out. Best-effort on the delete. */
+    suspend fun deleteAccountAndSignOut() {
+        runCatching { auth.currentUser?.delete()?.await() }
+        auth.signOut()
+    }
+
+    suspend fun ageGateState(): AgeGateState {
+        val user = auth.currentUser ?: return AgeGateState.Unknown
+        return try {
+            val doc = firestore.collection("users").document(user.uid).get().await()
+            when (AgeBand.fromWire(doc.getString("ageBand"))) {
+                null -> AgeGateState.NeedsAge
+                AgeBand.UNDER_13 -> AgeGateState.Blocked
+                AgeBand.ADULT_18_PLUS -> AgeGateState.Verified
+                AgeBand.TEEN_13_17 ->
+                    if (doc.getBoolean("parentalConsent") == true) AgeGateState.Verified
+                    else AgeGateState.NeedsAge
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Age gate read failed; asking again", e)
+            AgeGateState.NeedsAge
+        }
+    }
+
+    /** Records the age check. Only the birth year is kept, never the full date of birth. */
+    suspend fun saveAgeGate(
+        birthYear: Int,
+        band: AgeBand,
+        parentalConsent: Boolean = false,
+        parentEmail: String? = null,
+    ) {
+        val user = auth.currentUser ?: return
+        val fields = buildMap<String, Any?> {
+            put("birthYear", birthYear)
+            put("ageBand", band.wire)
+            put("parentalConsent", parentalConsent)
+            put("parentEmail", parentEmail?.trim()?.ifBlank { null })
+            put("ageCheckedAt", com.google.firebase.firestore.FieldValue.serverTimestamp())
+            put("privacyConsentAt", com.google.firebase.firestore.FieldValue.serverTimestamp())
+            put("privacyPolicyVersion", PRIVACY_POLICY_VERSION)
+        }.filterValues { it != null }
+        firestore.collection("users").document(user.uid)
+            .set(fields, SetOptions.merge()).await()
+    }
+
     /**
      * Mirrors the web client: /users/{uid} profile doc used by the admin side.
      * Best-effort: the user is already signed in by the time this runs, so a
@@ -91,6 +164,85 @@ class AuthRepository @Inject constructor(
         } catch (e: Exception) {
             Log.w(TAG, "Profile document write failed; continuing signed in", e)
         }
+    }
+
+    /** Everything GNmail holds about the user as JSON. Secrets are replaced with presence flags. */
+    suspend fun exportUserDataJson(): String = withContext(Dispatchers.IO) {
+        val user = auth.currentUser ?: error("Not signed in")
+        val userRef = firestore.collection("users").document(user.uid)
+        val profile = userRef.get().await().data.orEmpty()
+
+        suspend fun collection(name: String): List<Map<String, Any?>> =
+            userRef.collection(name).get().await().documents.map { snap ->
+                snap.data.orEmpty() + ("_id" to snap.id)
+            }
+
+        val accounts = collection("accounts").map { doc ->
+            doc - "password" - "accessToken" - "refreshToken" +
+                ("hasPassword" to doc.containsKey("password")) +
+                ("hasOAuthTokens" to (doc.containsKey("accessToken") || doc.containsKey("refreshToken")))
+        }
+        val element = JsonObject(
+            mapOf(
+                "exportedAt" to JsonPrimitive(System.currentTimeMillis()),
+                "profile" to profile.toJsonElement(),
+                "accounts" to JsonArray(accounts.map { it.toJsonElement() }),
+                "drafts" to JsonArray(collection("drafts").map { it.toJsonElement() }),
+                "templates" to JsonArray(collection("templates").map { it.toJsonElement() }),
+            )
+        )
+        exportJson.encodeToString(JsonObject.serializer(), element)
+    }
+
+    private fun Map<String, Any?>.toJsonElement(): JsonObject =
+        JsonObject(mapValues { (_, value) -> value.toJsonElement() })
+
+    private fun Any?.toJsonElement(): JsonElement = when (this) {
+        null -> JsonNull
+        is String -> JsonPrimitive(this)
+        is Number -> JsonPrimitive(this)
+        is Boolean -> JsonPrimitive(this)
+        is Timestamp -> JsonPrimitive(seconds * 1000 + nanoseconds / 1_000_000)
+        is Map<*, *> -> JsonObject(
+            entries.associate { (key, value) -> key.toString() to value.toJsonElement() }
+        )
+        is List<*> -> JsonArray(map { it.toJsonElement() })
+        else -> JsonPrimitive(toString())
+    }
+
+    suspend fun updateDisplayName(name: String) {
+        val user = auth.currentUser ?: return
+        user.updateProfile(
+            UserProfileChangeRequest.Builder().setDisplayName(name.trim()).build()
+        ).await()
+        firestore.collection("users").document(user.uid)
+            .set(mapOf("displayName" to name.trim()), SetOptions.merge()).await()
+    }
+
+    /** Deletes every cloud document, then the login, then signs out and wipes the cache. */
+    suspend fun deleteAllUserData(): DeleteAccountOutcome = withContext(Dispatchers.IO) {
+        val user = auth.currentUser ?: return@withContext DeleteAccountOutcome.Deleted
+        val userRef = firestore.collection("users").document(user.uid)
+        listOf("accounts", "drafts", "templates", "messages").forEach { collection ->
+            var page = userRef.collection(collection).limit(400).get().await()
+            while (!page.isEmpty) {
+                val batch = firestore.batch()
+                page.documents.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+                page = userRef.collection(collection).limit(400).get().await()
+            }
+        }
+        runCatching { userRef.delete().await() }
+        val outcome = try {
+            user.delete().await()
+            DeleteAccountOutcome.Deleted
+        } catch (e: FirebaseAuthException) {
+            if (e.errorCode == "ERROR_REQUIRES_RECENT_LOGIN") {
+                DeleteAccountOutcome.DataDeletedLoginExpired
+            } else throw e
+        }
+        signOutAndClearCache()
+        outcome
     }
 
     private inline fun <T> runAuth(block: () -> T): AppResult<T> =
@@ -116,7 +268,8 @@ class AuthRepository @Inject constructor(
             AppResult.Error(AppError.UNKNOWN, e)
         }
 
-    private companion object {
+    companion object {
         const val TAG = "AuthRepository"
+        const val PRIVACY_POLICY_VERSION = "v1-ndpa"
     }
 }

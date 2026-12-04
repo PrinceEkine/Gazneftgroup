@@ -34,6 +34,11 @@ sealed interface MailFolder {
         override val label = "Drafts"
         override val wireName = "Drafts"
     }
+    /** Local-only: snoozed rows stay cached under INBOX with a future `snoozedUntil`. */
+    data object Snoozed : MailFolder {
+        override val label = "Snoozed"
+        override val wireName = "SNOOZED"
+    }
     data object Trash : MailFolder {
         override val label = "Trash"
         override val wireName = "Trash"
@@ -49,8 +54,7 @@ sealed interface MailFolder {
     }
 
     companion object {
-        /** Drawer order above "More". */
-        val main: List<MailFolder> = listOf(Inbox, Outbox, Sent, Drafts)
+        val main: List<MailFolder> = listOf(Inbox, Outbox, Sent, Drafts, Snoozed)
         /** Standard folders that live under "More", above loaded folders. */
         val moreStandard: List<MailFolder> = listOf(Trash, Spam)
 
@@ -61,6 +65,7 @@ sealed interface MailFolder {
             }
             put(Inbox, "INBOX", "Inbox")
             put(Outbox, "OUTBOX")
+            put(Snoozed, "SNOOZED")
             put(Sent, "Sent", "Sent Items", "Sent Mail", "[Gmail]/Sent Mail")
             put(Drafts, "Drafts", "[Gmail]/Drafts")
             put(Trash, "Trash", "Deleted", "Deleted Items", "[Gmail]/Trash")
@@ -119,6 +124,7 @@ data class EmailMessage(
     val isRead: Boolean,
     val folder: MailFolder,
     val hasAttachments: Boolean,
+    val snoozedUntil: Long = 0,
 )
 
 data class OutgoingEmail(
@@ -139,6 +145,7 @@ data class QueuedEmail(
     val createdAt: Long,
     val lastError: String?,
     val attempts: Int,
+    val replyTo: String? = null,
 )
 
 data class UserProfile(

@@ -16,6 +16,7 @@ import com.gazneftgroup.mail.core.common.AppResult
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.gazneftgroup.mail.data.auth.AuthRepository
+import com.gazneftgroup.mail.domain.model.AgeGateState
 import com.gazneftgroup.mail.domain.model.UserProfile
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,8 +41,28 @@ class AuthViewModel @Inject constructor(
     val user: StateFlow<UserProfile?> = authRepository.observeAuthState()
         .stateIn(viewModelScope, SharingStarted.Eagerly, authRepository.currentUser)
 
+    private val _ageGate = MutableStateFlow<AgeGateState>(AgeGateState.Unknown)
+    val ageGate: StateFlow<AgeGateState> = _ageGate.asStateFlow()
+
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            user.collect { profile ->
+                _ageGate.value = if (profile == null) AgeGateState.Unknown
+                else authRepository.ageGateState()
+            }
+        }
+    }
+
+    fun refreshAgeGate() {
+        viewModelScope.launch {
+            _ageGate.value =
+                if (authRepository.currentUser == null) AgeGateState.Unknown
+                else authRepository.ageGateState()
+        }
+    }
 
     fun signIn(email: String, password: String) = authenticate {
         authRepository.signIn(email.trim(), password)
@@ -103,7 +124,9 @@ class AuthViewModel @Inject constructor(
         }
     }
 
-    fun signOut() = authRepository.signOut()
+    fun signOut() {
+        viewModelScope.launch { authRepository.signOutAndClearCache() }
+    }
 
     private fun authenticate(block: suspend () -> AppResult<UserProfile>) {
         if (FirebaseSetup.isPlaceholderProject(BuildConfig.FIREBASE_PROJECT_ID)) {

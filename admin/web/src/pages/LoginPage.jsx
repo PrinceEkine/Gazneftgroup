@@ -22,39 +22,54 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center">
+    <div className="min-h-screen flex items-center justify-center bg-grain px-4">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-sm rounded-2xl bg-white p-8 shadow-sm border border-slate-200 space-y-4"
+        className="w-full max-w-sm rounded-2xl bg-white shadow-xl border border-stone-900/10 overflow-hidden"
       >
-        <div>
-          <h1 className="text-xl font-bold text-sky-600">GNmail Admin</h1>
-          <p className="text-sm text-slate-500">Administrators only.</p>
+        <div className="airmail-edge h-2" />
+        <div className="p-8 space-y-4">
+          <div className="stamp inline-block rotate-2 font-mono text-[9px] font-bold uppercase tracking-[0.25em] text-postal px-3 py-1.5">
+            Restricted
+          </div>
+          <div>
+            <h1 className="font-display text-4xl uppercase tracking-wide">GNmail Admin</h1>
+            <p className="font-mono text-[10px] uppercase tracking-[0.25em] text-stone-400 mt-2">
+              Back office · Authorized staff only
+            </p>
+          </div>
+          <input
+            type="email"
+            required
+            placeholder="Email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className="w-full rounded-lg border border-stone-200 bg-paper px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-postal/50"
+          />
+          <input
+            type="password"
+            required
+            placeholder="Password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className="w-full rounded-lg border border-stone-200 bg-paper px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-postal/50"
+          />
+          {error && (
+            <p className="text-sm text-postal-deep bg-postal/5 border border-postal/30 rounded-lg px-3 py-2">
+              {error}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full rounded-lg bg-postal py-2.5 text-sm font-bold text-white hover:bg-postal-deep transition-colors disabled:opacity-50"
+          >
+            {busy ? "Signing in…" : "Sign in"}
+          </button>
+          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-stone-400 text-center">
+            Every action here is logged
+          </p>
         </div>
-        <input
-          type="email"
-          required
-          placeholder="Email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        />
-        <input
-          type="password"
-          required
-          placeholder="Password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        />
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        <button
-          type="submit"
-          disabled={busy}
-          className="w-full rounded-lg bg-sky-600 py-2 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
-        >
-          {busy ? "Signing in…" : "Sign in"}
-        </button>
       </form>
     </div>
   );

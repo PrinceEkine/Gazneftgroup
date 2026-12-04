@@ -1,5 +1,64 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "Anton", sans-serif;
+
+  --color-paper: #faf7f1;
+  --color-parchment: #f0eadd;
+  --color-coal: #14110b;
+  --color-cream: #ede8dc;
+  --color-postal: #d93a2b;
+  --color-postal-deep: #a92a1f;
+}
+
+@layer base {
+  ::selection {
+    background: var(--color-postal);
+    color: #fff;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-postal);
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  /* Classic airmail-envelope stripes. */
+  .airmail-edge {
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--color-postal) 0 12px,
+      var(--color-paper) 12px 24px,
+      #1d4ed8 24px 36px,
+      var(--color-paper) 36px 48px
+    );
+  }
+  .airmail-edge-dark {
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--color-postal) 0 12px,
+      var(--color-coal) 12px 24px,
+      #5b8def 24px 36px,
+      var(--color-coal) 36px 48px
+    );
+  }
+
+  /* Rubber-stamp badge: pair with a slight rotate and mono uppercase text. */
+  .stamp {
+    border: 1.5px solid currentColor;
+    outline: 1px dashed currentColor;
+    outline-offset: 3px;
+  }
+
+  /* Subtle paper grain for large surfaces. */
+  .bg-grain {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.07'/%3E%3C/svg%3E");
+  }
+}
+
 body {
-  @apply bg-slate-100 text-slate-900 antialiased;
+  @apply bg-paper text-stone-900 antialiased;
 }

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Inbox, Send, FileText, Trash2, AlertCircle, Plus, Settings, LogOut, Clock, ChevronDown, Folder, SendHorizontal, Search, RefreshCw, User, Menu, X, Lock, AtSign, ArrowLeft, Loader2, Sun, Moon, ShieldCheck, ExternalLink } from 'lucide-react';
-import { auth, db } from './lib/firebase';
+import { auth, db, firebaseConfigError } from './lib/firebase';
 import { onAuthStateChanged, signOut, GoogleAuthProvider, signInWithPopup, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail, updateProfile, deleteUser } from 'firebase/auth';
 import { collection, onSnapshot, query, where, doc, setDoc, getDoc, getDocs, writeBatch, deleteDoc } from 'firebase/firestore';
 import { motion, AnimatePresence } from 'motion/react';
@@ -36,11 +36,16 @@ export default function App() {
     const [isDeliverabilityGuideOpen, setIsDeliverabilityGuideOpen] = useState(false);
     const [isSidebarOpen, setIsSidebarOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1024);
     const [searchQuery, setSearchQuery] = useState('');
-    const [isDarkMode, setIsDarkMode] = useState(true);
+    const [isDarkMode, setIsDarkMode] = useState(() => {
+        const stored = typeof window !== 'undefined' ? localStorage.getItem('gnmail-theme') : null;
+        if (stored)
+            return stored === 'dark';
+        return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    });
     const [isPaletteOpen, setIsPaletteOpen] = useState(false);
     const [showLanding, setShowLanding] = useState(true);
     const [showPrivacy, setShowPrivacy] = useState(window.location.search.includes('page=privacy'));
-    const [ageGate, setAgeGate] = useState('loading'); // loading | needed | verified
+    const [ageGate, setAgeGate] = useState('loading'); // loading | needed | verified | timeout
     const [isAdmin, setIsAdmin] = useState(false);
     useEffect(() => {
         const handlePopState = () => {
@@ -63,9 +68,11 @@ export default function App() {
     useEffect(() => {
         if (isDarkMode) {
             document.documentElement.classList.add('dark');
+            localStorage.setItem('gnmail-theme', 'dark');
         }
         else {
             document.documentElement.classList.remove('dark');
+            localStorage.setItem('gnmail-theme', 'light');
         }
     }, [isDarkMode]);
     useEffect(() => {
@@ -120,13 +127,15 @@ export default function App() {
                     photoURL: user.photoURL,
                     updatedAt: new Date().toISOString()
                 }, { merge: true });
+                const ageTimeout = setTimeout(() => setAgeGate('timeout'), 20000);
                 getDoc(userRef).then((snap) => {
+                    clearTimeout(ageTimeout);
                     const data = snap.data() || {};
                     const band = data.ageBand;
                     const verified = band === 'adult' ||
                         (band === 'teen' && data.parentalConsent === true);
                     setAgeGate(verified ? 'verified' : 'needed');
-                }).catch(() => setAgeGate('needed'));
+                }).catch(() => { clearTimeout(ageTimeout); setAgeGate('needed'); });
                 // Listen for accounts
                 const accountsRef = collection(db, 'users', user.uid, 'accounts');
                 onSnapshot(accountsRef, (snapshot) => {
@@ -299,6 +308,16 @@ export default function App() {
         }
     };
 
+    if (firebaseConfigError) {
+        return (<div className="min-h-screen bg-white dark:bg-slate-950 flex items-center justify-center p-6 text-center">
+          <div className="max-w-md space-y-4">
+            <p className="font-mono text-[11px] font-bold uppercase tracking-[0.3em] text-postal">Configuration error</p>
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Mailroom closed</h1>
+            <p className="text-sm text-slate-500">{firebaseConfigError}</p>
+            <p className="text-xs text-slate-400">If you just deployed, set the variables and redeploy — this screen clears itself.</p>
+          </div>
+        </div>);
+    }
     if (showPrivacy) {
         return <PrivacyPolicy onBack={() => togglePrivacy(false)}/>;
     }
@@ -404,6 +423,18 @@ export default function App() {
         if (ageGate === 'loading') {
             return (<div className="min-h-screen bg-white dark:bg-slate-950 flex items-center justify-center">
         <Loader2 className="animate-spin text-blue-600" size={32}/>
+      </div>);
+        }
+        if (ageGate === 'timeout') {
+            return (<div className="min-h-screen bg-white dark:bg-slate-950 flex items-center justify-center p-6 text-center">
+        <div className="max-w-sm space-y-4">
+          <p className="font-mono text-[11px] font-bold uppercase tracking-[0.3em] text-postal">Connection problem</p>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">Couldn't reach the server</h1>
+          <p className="text-sm text-slate-500">Check your connection and try again.</p>
+          <button onClick={() => window.location.reload()} className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-8 rounded-xl transition-all">
+            Retry
+          </button>
+        </div>
       </div>);
         }
         return <AgeGate user={user} onVerified={() => setAgeGate('verified')} onSignedOut={handleLogout}/>;

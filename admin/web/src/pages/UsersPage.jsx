@@ -52,8 +52,18 @@ export default function UsersPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between gap-4 flex-wrap">
-        <h2 className="text-2xl font-bold">Users</h2>
+      <div className="flex items-end justify-between gap-4 flex-wrap">
+        <div>
+          <p className="font-mono text-[11px] font-bold uppercase tracking-[0.3em] text-postal mb-2">
+            Registry
+          </p>
+          <h2 className="font-display text-4xl uppercase tracking-wide">
+            Users{" "}
+            <span className="font-mono text-sm text-stone-400 tracking-normal">
+              {users.length.toLocaleString()} loaded
+            </span>
+          </h2>
+        </div>
         <form onSubmit={handleSearch} className="flex items-center gap-2">
           <input
             value={query}
@@ -62,11 +72,11 @@ export default function UsersPage() {
               if (!e.target.value) setSearchResult(null);
             }}
             placeholder="Find by exact email…"
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm w-64"
+            className="rounded-lg border border-stone-900/15 bg-white px-3 py-2 text-sm w-64 focus:outline-none focus:ring-2 focus:ring-postal/50"
           />
           <button
             type="submit"
-            className="rounded-lg bg-sky-600 p-2 text-white hover:bg-sky-700"
+            className="rounded-lg bg-stone-900 p-2.5 text-cream hover:bg-stone-800 transition-colors"
             aria-label="Search"
           >
             <Search size={16} />
@@ -74,48 +84,52 @@ export default function UsersPage() {
         </form>
       </div>
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      {error && <p className="text-sm text-postal-deep">{error}</p>}
       {searchResult === "none" && (
-        <p className="text-sm text-slate-500">No user with that email.</p>
+        <p className="text-sm text-stone-500">No user with that email.</p>
       )}
 
-      <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+      <div className="rounded-xl border border-stone-900/10 bg-white overflow-hidden">
         <table className="w-full text-sm">
-          <thead className="bg-slate-50 text-left text-slate-500">
+          <thead className="bg-parchment/60 text-left">
             <tr>
-              <th className="px-4 py-2 font-medium">User</th>
-              <th className="px-4 py-2 font-medium">Status</th>
-              <th className="px-4 py-2 font-medium">Created</th>
-              <th className="px-4 py-2 font-medium">Last sign-in</th>
+              <th className="px-4 py-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-stone-400">User</th>
+              <th className="px-4 py-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-stone-400">Status</th>
+              <th className="px-4 py-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-stone-400">Created</th>
+              <th className="px-4 py-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-stone-400">Last sign-in</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((user) => (
-              <tr key={user.uid} className="border-t border-slate-100 hover:bg-slate-50">
-                <td className="px-4 py-2">
-                  <Link to={`/users/${user.uid}`} className="text-sky-600 hover:underline">
+              <tr key={user.uid} className="border-t border-stone-900/5 hover:bg-paper">
+                <td className="px-4 py-2.5">
+                  <Link to={`/users/${user.uid}`} className="font-medium text-postal-deep hover:underline">
                     {user.email ?? user.uid}
                   </Link>
                   {user.displayName && (
-                    <span className="text-slate-400 ml-2">{user.displayName}</span>
+                    <span className="text-stone-400 ml-2">{user.displayName}</span>
                   )}
                   {user.isAdmin && (
-                    <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-700">
+                    <span className="ml-2 font-mono text-[9px] font-bold uppercase tracking-[0.15em] text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
                       admin
                     </span>
                   )}
                 </td>
-                <td className="px-4 py-2">
+                <td className="px-4 py-2.5">
                   {user.disabled ? (
-                    <span className="text-red-600">Disabled</span>
+                    <span className="stamp inline-block font-mono text-[9px] font-bold uppercase tracking-[0.2em] text-postal px-2 py-0.5 -rotate-2">
+                      Disabled
+                    </span>
                   ) : (
-                    <span className="text-emerald-600">Active</span>
+                    <span className="stamp inline-block font-mono text-[9px] font-bold uppercase tracking-[0.2em] text-emerald-700 px-2 py-0.5 rotate-1">
+                      Active
+                    </span>
                   )}
                 </td>
-                <td className="px-4 py-2 text-slate-500">
+                <td className="px-4 py-2.5 text-stone-500 tabular-nums">
                   {user.createdAt ? new Date(user.createdAt).toLocaleDateString() : "—"}
                 </td>
-                <td className="px-4 py-2 text-slate-500">
+                <td className="px-4 py-2.5 text-stone-500 tabular-nums">
                   {user.lastSignInAt ? new Date(user.lastSignInAt).toLocaleDateString() : "—"}
                 </td>
               </tr>
@@ -128,7 +142,7 @@ export default function UsersPage() {
         <button
           onClick={() => loadPage(nextPageToken)}
           disabled={busy}
-          className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm hover:bg-slate-50 disabled:opacity-50"
+          className="rounded-lg bg-stone-900 px-4 py-2 text-sm font-semibold text-cream hover:bg-stone-800 transition-colors disabled:opacity-50"
         >
           {busy ? "Loading…" : "Load more"}
         </button>

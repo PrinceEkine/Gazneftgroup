@@ -15,6 +15,14 @@ const firebaseConfig = {
     appId: import.meta.env.VITE_FIREBASE_APP_ID || fallbackConfig.appId,
     firestoreDatabaseId: import.meta.env.VITE_FIRESTORE_DATABASE_ID || fallbackConfig.firestoreDatabaseId,
 };
+// Fail-fast misconfiguration check: with placeholders committed to git, a
+// missing env var would otherwise surface as mysteriously hanging reads and
+// writes (the Firestore SDK retries a nonexistent database indefinitely).
+const requiredKeys = ["apiKey", "authDomain", "projectId", "appId", "firestoreDatabaseId"];
+const missingKeys = requiredKeys.filter((k) => !firebaseConfig[k] || firebaseConfig[k].includes("YOUR_"));
+export const firebaseConfigError = missingKeys.length > 0
+    ? `Firebase is not configured (${missingKeys.join(", ")}). Set the VITE_FIREBASE_* variables and redeploy.`
+    : null;
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);

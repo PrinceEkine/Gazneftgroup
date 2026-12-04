@@ -20,6 +20,14 @@ export function ageBandFor(birthday, today = new Date()) {
 
 export const PRIVACY_POLICY_VERSION = 'v1-ndpa';
 
+// Firestore writes can hang indefinitely when the backend is unreachable
+// (offline-first SDK: the write waits for an ack that never comes). Never
+// leave the user on a permanent spinner — fail loud after 20 seconds.
+const withTimeout = (promise, ms, message) => Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(message)), ms)),
+]);
+
 export default function AgeGate({ user, onVerified, onSignedOut }) {
     const [step, setStep] = useState('birthday');
     const [birthday, setBirthday] = useState('');
@@ -35,7 +43,7 @@ export default function AgeGate({ user, onVerified, onSignedOut }) {
         setIsSaving(true);
         setError(null);
         try {
-            await setDoc(doc(db, 'users', user.uid), {
+            await withTimeout(setDoc(doc(db, 'users', user.uid), {
                 birthYear: parseInt(birthday.slice(0, 4), 10),
                 ageBand: band,
                 parentalConsent: consent,
@@ -43,7 +51,7 @@ export default function AgeGate({ user, onVerified, onSignedOut }) {
                 ageCheckedAt: serverTimestamp(),
                 privacyConsentAt: serverTimestamp(),
                 privacyPolicyVersion: PRIVACY_POLICY_VERSION,
-            }, { merge: true });
+            }, { merge: true }), 20000, "The server didn't respond in 20 seconds. Check your connection and try again.");
             onVerified();
         } catch (err) {
             setError(err.message || "Couldn't save. Try again.");

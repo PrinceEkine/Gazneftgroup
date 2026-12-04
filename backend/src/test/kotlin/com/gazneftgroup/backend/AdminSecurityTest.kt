@@ -52,4 +52,14 @@ class AdminSecurityTest {
                 status { isUnauthorized() }
             }
     }
+
+    @Test
+    fun `matrix parameters do not bypass the gate`() {
+        // H-2 regression: Spring strips `;…` before mapping, so the filter
+        // must match the normalized path, not the raw URI.
+        mockMvc.get("/api/users;x")
+            .andExpect {
+                status { isUnauthorized() }
+            }
+    }
 }

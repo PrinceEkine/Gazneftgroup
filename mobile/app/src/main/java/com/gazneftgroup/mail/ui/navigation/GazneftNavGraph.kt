@@ -184,9 +184,10 @@ fun GazneftNavGraph(authViewModel: AuthViewModel = hiltViewModel()) {
             arguments = listOf(
                 navArgument("provider") { type = NavType.StringType; defaultValue = "" },
                 navArgument("payload") { type = NavType.StringType; defaultValue = "" },
+                navArgument("state") { type = NavType.StringType; defaultValue = "" },
             ),
             deepLinks = listOf(
-                navDeepLink { uriPattern = "gnmail://oauth/callback?provider={provider}&payload={payload}" }
+                navDeepLink { uriPattern = "gnmail://oauth/callback?provider={provider}&state={state}&payload={payload}" }
             ),
             enterTransition = { GazneftMotion.fadeEnter },
             exitTransition = { GazneftMotion.fadeExit },

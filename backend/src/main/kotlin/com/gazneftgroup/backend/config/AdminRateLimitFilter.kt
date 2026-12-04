@@ -31,7 +31,7 @@ class AdminRateLimitFilter(private val json: ObjectMapper) : OncePerRequestFilte
     }
 
     override fun shouldNotFilter(request: HttpServletRequest): Boolean {
-        val path = request.requestURI
+        val path = normalizedPath(request)
         return RATE_LIMITED_PREFIXES.none { path == it || path.startsWith("$it/") }
     }
 
@@ -43,6 +43,10 @@ class AdminRateLimitFilter(private val json: ObjectMapper) : OncePerRequestFilte
         val key = request.remoteAddr ?: "unknown"
         val now = System.currentTimeMillis()
         val allowed = synchronized(this) {
+            // L-1: bound memory — drop windows idle for 2+ windows once large.
+            if (windows.size > 10_000) {
+                windows.entries.removeIf { now - it.value.windowStart >= 2 * WINDOW_MS }
+            }
             val window = windows.compute(key) { _, existing ->
                 if (existing == null || now - existing.windowStart >= WINDOW_MS) {
                     Window(1, now)
@@ -61,5 +65,13 @@ class AdminRateLimitFilter(private val json: ObjectMapper) : OncePerRequestFilte
             return
         }
         filterChain.doFilter(request, response)
+    }
+
+    /** Same normalization as the auth gate (H-2): match what Spring maps. */
+    private fun normalizedPath(request: HttpServletRequest): String {
+        var path = request.requestURI.substringBefore(';')
+        val encoded = path.indexOf("%3b", ignoreCase = true)
+        if (encoded >= 0) path = path.substring(0, encoded)
+        return path.replace(Regex("/+"), "/")
     }
 }

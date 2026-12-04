@@ -38,6 +38,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gazneftgroup.mail.data.account.AccountRepository
 import com.gazneftgroup.mail.data.account.OAuthResult
+import com.gazneftgroup.mail.data.account.OAuthStateStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,6 +56,7 @@ sealed interface OAuthCallbackUiState {
 class OAuthCallbackViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val accountRepository: AccountRepository,
+    private val oauthState: OAuthStateStore,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow<OAuthCallbackUiState>(OAuthCallbackUiState.Saving)
@@ -65,6 +67,15 @@ class OAuthCallbackViewModel @Inject constructor(
     init {
         val provider: String? = savedStateHandle["provider"]
         val payload: String? = savedStateHandle["payload"]
+        val state: String? = savedStateHandle["state"]
+        // Reject deeplinks that don't match our own outstanding request:
+        // any on-device app can fire the custom scheme (M-2).
+        if (!oauthState.consume(state)) {
+            _uiState.value = OAuthCallbackUiState.Error(
+                "This sign-in reply doesn't match your request. Please try connecting again."
+            )
+            return
+        }
         handle(provider, payload)
     }
 

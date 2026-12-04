@@ -30,6 +30,10 @@ class AppConfig {
     val adminWebOrigins: List<String> =
         getenv("ADMIN_WEB_ORIGINS", "http://localhost:5173").split(",").map { it.trim() }
 
+    /** Comma-separated web origins allowed to call the mail API (CORS). */
+    val webOrigins: List<String> =
+        getenv("WEB_ORIGINS", "http://localhost:5173").split(",").map { it.trim() }
+
     val firestoreDatabaseId: String =
         getenv("FIRESTORE_DATABASE_ID", "ai-studio-8d1e68ad-6f15-40e6-9245-d509752bfc2d")
     val firebaseServiceAccountJson: String? = getenvOrNull("FIREBASE_SERVICE_ACCOUNT_JSON")

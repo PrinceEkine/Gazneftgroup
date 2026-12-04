@@ -17,7 +17,15 @@ import org.springframework.web.client.RestClient
 class AiService(private val config: AppConfig) {
 
     private val log = LoggerFactory.getLogger(javaClass)
-    private val http: RestClient = RestClient.builder().build()
+    // M-1: bound the wait on Muse/Gemini (generation can be slow; 90s is generous).
+    private val http: RestClient = RestClient.builder()
+        .requestFactory(
+            org.springframework.http.client.SimpleClientHttpRequestFactory().apply {
+                setConnectTimeout(java.time.Duration.ofSeconds(10))
+                setReadTimeout(java.time.Duration.ofSeconds(90))
+            }
+        )
+        .build()
 
     companion object {
         private const val MUSE_API_URL = "https://api.meta.ai/v1/messages"

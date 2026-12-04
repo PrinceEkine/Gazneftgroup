@@ -47,9 +47,10 @@ Key decisions (why this scales to ~1M users):
    opens the web app's named Firestore database (see `FIRESTORE_DATABASE_ID`
    in `app/build.gradle.kts`); no extra step needed.
 2. Open the `mobile/` folder in Android Studio (Ladybug+), let Gradle sync.
-3. Both debug and release builds call the Netlify proxy
-   (`https://gazneftgroup.netlify.app`). To test against a server on your PC
-   from the emulator, build with `-PAPI_BASE_URL=http://10.0.2.2:3000`.
+3. Debug builds call the backend on your PC through the emulator loopback
+   (`http://10.0.2.2:8080` — run `cd backend && ./gradlew bootRun` first).
+   Release builds must be given the real backend URL explicitly:
+   `-PAPI_BASE_URL=https://<your-backend-host>`.
 
 ### Google sign-in (one-time, Firebase console)
 

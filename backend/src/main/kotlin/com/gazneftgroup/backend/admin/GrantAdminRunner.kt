@@ -3,6 +3,7 @@ package com.gazneftgroup.backend.admin
 import com.gazneftgroup.backend.config.FirebaseProvider
 import org.springframework.boot.ApplicationArguments
 import org.springframework.boot.ApplicationRunner
+import org.springframework.boot.ExitCodeGenerator
 import org.springframework.boot.SpringApplication
 import org.springframework.context.ApplicationContext
 import org.springframework.stereotype.Component
@@ -30,7 +31,7 @@ class GrantAdminRunner(
         val email = emails.firstOrNull()?.takeIf { it.isNotBlank() }
         if (email == null) {
             System.err.println("Usage: --grant-admin=<email>")
-            exitProcess(SpringApplication.exit(context) { 1 })
+            exitProcess(SpringApplication.exit(context, ExitCodeGenerator { 1 }))
         }
         val user = firebase.auth().getUserByEmail(email)
         val claims = HashMap(user.customClaims ?: emptyMap())
@@ -38,6 +39,6 @@ class GrantAdminRunner(
         firebase.auth().setCustomUserClaims(user.uid, claims)
         println("Granted admin to $email (${user.uid}).")
         println("They must sign out and back in (or refresh their token) for the claim to apply.")
-        exitProcess(SpringApplication.exit(context) { 0 })
+        exitProcess(SpringApplication.exit(context, ExitCodeGenerator { 0 }))
     }
 }

@@ -1,5 +1,9 @@
 server:
   port: 8080
+  # Behind Render/Cloud Run the TCP peer is the load balancer. Trust the
+  # X-Forwarded-* headers it adds (only from internal proxy ranges) so
+  # request.remoteAddr — used by the audit log and rate limit — is the client.
+  forward-headers-strategy: native
   tomcat:
     # Mail bodies/attachments ride inside JSON payloads; never cap the swallow size.
     max-swallow-size: -1

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Inbox, Send, FileText, Trash2, AlertCircle, Plus, Settings, LogOut, Clock, ChevronDown, Folder, SendHorizontal, Search, RefreshCw, User, Menu, X, Lock, AtSign, ArrowLeft, Loader2, Sun, Moon, ShieldCheck, ExternalLink } from 'lucide-react';
 import { auth, db, firebaseConfigError } from './lib/firebase';
+import { apiFetch } from './lib/apiBase';
 import { onAuthStateChanged, signOut, GoogleAuthProvider, signInWithPopup, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail, updateProfile, deleteUser } from 'firebase/auth';
 import { collection, onSnapshot, query, where, doc, setDoc, getDoc, getDocs, writeBatch, deleteDoc } from 'firebase/firestore';
 import { motion, AnimatePresence } from 'motion/react';
@@ -113,6 +114,7 @@ export default function App() {
     const [error, setError] = useState(null);
     const [message, setMessage] = useState(null);
     useEffect(() => {
+        let stopAccounts = null;
         const unsubscribe = onAuthStateChanged(auth, (user) => {
             setUser(user);
             if (user) {
@@ -138,17 +140,22 @@ export default function App() {
                 }).catch(() => { clearTimeout(ageTimeout); setAgeGate('needed'); });
                 // Listen for accounts
                 const accountsRef = collection(db, 'users', user.uid, 'accounts');
-                onSnapshot(accountsRef, (snapshot) => {
+                stopAccounts?.();
+                stopAccounts = onSnapshot(accountsRef, (snapshot) => {
                     const accs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
                     setAccounts(accs);
-                });
+                }, () => setAccounts([]));
             } else {
+                // Signed out: stop the previous user's listener so nothing of
+                // theirs lingers in memory or races a new sign-in.
+                stopAccounts?.();
+                stopAccounts = null;
                 setAgeGate('loading');
                 setAccounts([]);
                 setIsAdmin(false);
             }
         });
-        return unsubscribe;
+        return () => { stopAccounts?.(); unsubscribe(); };
     }, []);
     // Load each account's real folder list (IMAP LIST) once accounts arrive.
     // Standard folders are classified out; the remainder is shown under "More".
@@ -261,8 +268,10 @@ export default function App() {
                 return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
             };
             const accountsData = (await readCollection('accounts')).map((a) => {
-                const { password, accessToken, refreshToken, ...rest } = a;
-                return { ...rest, hasPassword: !!password, hasOAuthTokens: !!(accessToken || refreshToken) };
+                // Secrets live server-side and are never readable here; legacy
+                // plaintext fields (pre-migration) are dropped defensively.
+                const { password, accessToken, refreshToken, expiryDate, ...rest } = a;
+                return rest;
             });
             const exportData = {
                 exportedAt: new Date().toISOString(),
@@ -288,6 +297,12 @@ export default function App() {
         if (!confirm("Last chance: type OK only if you're sure. Delete everything?")) return;
         try {
             const userRef = doc(db, 'users', user.uid);
+            // Linked mailboxes go through the server so their encrypted
+            // credentials are destroyed, not orphaned.
+            const linked = await getDocs(collection(db, 'users', user.uid, 'accounts'));
+            for (const a of linked.docs) {
+                await apiFetch(`/api/accounts/${encodeURIComponent(a.id)}`, { method: 'DELETE' }).catch(() => {});
+            }
             for (const name of ['accounts', 'drafts', 'templates', 'messages']) {
                 const snap = await getDocs(collection(db, 'users', user.uid, name));
                 const batch = writeBatch(db);

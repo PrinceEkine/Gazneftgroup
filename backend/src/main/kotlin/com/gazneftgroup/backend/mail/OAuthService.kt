@@ -10,8 +10,8 @@ import java.net.URLEncoder
 
 /**
  * Google + Microsoft OAuth flows for mailbox access (IMAP/SMTP via XOAUTH2).
- * Behavior mirrors the old Express handlers exactly, including the Android
- * `?platform=android` deep-link return path (`gnmail://oauth/callback`).
+ * Every authorization URL carries a server-issued, single-use `state`
+ * (see [OAuthStateService]); the callback refuses to run without it.
  */
 @Service
 class OAuthService(private val config: AppConfig) {
@@ -27,21 +27,7 @@ class OAuthService(private val config: AppConfig) {
         )
         .build()
 
-    private val stateRegex = Regex("^[A-Za-z0-9_-]{8,128}$")
-
-    /**
-     * True for the legacy fixed Android marker and for per-request nonces
-     * the app generates (M-2 fix). Anything else falls back to the web flow.
-     * The value is only ever a branch decision plus a deeplink parameter —
-     * never executed — and the charset keeps it URL/HTML safe.
-     */
-    fun isAndroidState(state: String?): Boolean = state != null && stateRegex.matches(state)
-
-    fun validStateOrDefault(state: String?): String =
-        if (isAndroidState(state)) state!! else ANDROID_OAUTH_STATE
-
     companion object {
-        const val ANDROID_OAUTH_STATE = "gnmail-android"
         const val ANDROID_DEEP_LINK = "gnmail://oauth/callback"
         private const val GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
         private const val GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -53,7 +39,7 @@ class OAuthService(private val config: AppConfig) {
 
     // ---------------------------------------------------------------- Google
 
-    fun googleAuthUrl(platform: String?, state: String?): Map<String, String> {
+    fun googleAuthUrl(state: String): Map<String, String> {
         val clientId = config.googleClientId
             ?: throw IllegalStateException("Missing Google OAuth credentials in environment variables")
         val redirectUri = "${config.appUrl}/api/auth/google/callback"
@@ -68,9 +54,9 @@ class OAuthService(private val config: AppConfig) {
             "response_type" to "code",
             "access_type" to "offline",
             "prompt" to "consent",
-            "scope" to scope
+            "scope" to scope,
+            "state" to state
         )
-        if (platform == "android") params["state"] = validStateOrDefault(state)
         return mapOf("url" to "$GOOGLE_AUTH_URL?${formEncode(params)}")
     }
 
@@ -122,7 +108,7 @@ class OAuthService(private val config: AppConfig) {
 
     // ------------------------------------------------------------- Microsoft
 
-    fun microsoftAuthUrl(platform: String?, state: String?): Map<String, String> {
+    fun microsoftAuthUrl(state: String): Map<String, String> {
         val clientId = config.microsoftClientId
             ?: throw IllegalStateException("Missing MICROSOFT_CLIENT_ID")
         val redirectUri = "${config.appUrl}/api/auth/microsoft/callback"
@@ -140,9 +126,9 @@ class OAuthService(private val config: AppConfig) {
             "redirect_uri" to redirectUri,
             "response_mode" to "query",
             "scope" to scope,
-            "prompt" to "consent"
+            "prompt" to "consent",
+            "state" to state
         )
-        if (platform == "android") params["state"] = validStateOrDefault(state)
         return mapOf("url" to "$MICROSOFT_AUTH_URL?${formEncode(params)}")
     }
 
@@ -194,8 +180,13 @@ class OAuthService(private val config: AppConfig) {
 
     // ---------------------------------------------------------------- helpers
 
-    fun isMicrosoftHost(host: String): Boolean =
-        host.contains("office365") || host.contains("outlook")
+    /** Exact provider hosts only: a substring match let `outlook.evil.example` pass. */
+    fun isMicrosoftHost(host: String): Boolean {
+        val h = host.trim().lowercase().trimEnd('.')
+        return h == "outlook.office365.com" || h == "smtp.office365.com" ||
+            h == "smtp-mail.outlook.com" || h == "outlook.office.com" ||
+            h.endsWith(".outlook.com") || h.endsWith(".office365.com")
+    }
 
     private fun formEncode(params: Map<String, String>): String =
         params.entries.joinToString("&") { (k, v) ->

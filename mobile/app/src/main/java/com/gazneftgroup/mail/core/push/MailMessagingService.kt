@@ -15,6 +15,8 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 /**
  * New-mail push. At 1M users, push-not-poll is the difference between a
@@ -24,11 +26,19 @@ import com.google.firebase.messaging.RemoteMessage
  * Token registry lives at /users/{uid}/fcmTokens/{token} so a server-side
  * mail watcher (or admin broadcast) can target users.
  */
+@AndroidEntryPoint
 class MailMessagingService : FirebaseMessagingService() {
 
+    @Inject lateinit var firestore: FirebaseFirestore
+
+
     override fun onNewToken(token: String) {
+        // Signed-out installs register after sign-in instead (AuthRepository).
         val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
-        FirebaseFirestore.getInstance()
+        // Injected: the app's NAMED database with its configured settings.
+        // getInstance() with no id is "(default)", where nothing reads these
+        // tokens and no rules allow the write.
+        firestore
             .collection("users").document(uid)
             .collection("fcmTokens").document(token)
             .set(

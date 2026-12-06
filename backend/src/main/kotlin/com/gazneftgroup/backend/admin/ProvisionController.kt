@@ -1,8 +1,11 @@
 package com.gazneftgroup.backend.admin
 
-import com.gazneftgroup.backend.config.AdminAuthFilter
+import com.gazneftgroup.backend.config.AdminEndpoint
+import com.gazneftgroup.backend.config.AuthAttributes
 import com.gazneftgroup.backend.config.AppConfig
 import com.gazneftgroup.backend.config.FirebaseProvider
+import com.gazneftgroup.backend.mail.CredentialVault
+import com.gazneftgroup.backend.mail.StoredCredentials
 import com.google.cloud.firestore.FieldValue
 import jakarta.servlet.http.HttpServletRequest
 import org.slf4j.LoggerFactory
@@ -16,15 +19,17 @@ import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
 
 /**
- * Native `@gnmail` mailbox provisioning. Behind [AdminAuthFilter].
+ * Native `@gnmail` mailbox provisioning. Behind [com.gazneftgroup.backend.config.AuthInterceptor].
  */
+@AdminEndpoint
 @RestController
 @RequestMapping("/api/provision")
 class ProvisionController(
     private val firebase: FirebaseProvider,
     private val audit: AuditService,
     private val mailserver: MailServerClient,
-    private val config: AppConfig
+    private val config: AppConfig,
+    private val vault: CredentialVault
 ) {
 
     private val log = LoggerFactory.getLogger(javaClass)
@@ -47,8 +52,8 @@ class ProvisionController(
     @PostMapping("/gnmail")
     fun provision(
         @RequestBody body: Map<String, Any?>,
-        @RequestAttribute(AdminAuthFilter.ATTR_ADMIN_UID) adminUid: String,
-        @RequestAttribute(AdminAuthFilter.ATTR_ADMIN_EMAIL) adminEmail: String?,
+        @RequestAttribute(AuthAttributes.ADMIN_UID) adminUid: String,
+        @RequestAttribute(AuthAttributes.ADMIN_EMAIL) adminEmail: String?,
         request: HttpServletRequest
     ): ResponseEntity<Any> {
         val uid = body["uid"] as? String
@@ -93,28 +98,31 @@ class ProvisionController(
             // Link the mailbox as a normal account doc; clients treat
             // provider:"gnmail" like "custom" (plain IMAP/SMTP) but can badge
             // it as a native address.
-            val accountRef = firebase.db()
-                .collection("users").document(uid)
-                .collection("accounts")
-                .add(
+            val accountId = try {
+                vault.createAccount(
+                    uid,
                     mapOf(
-                        "ownerUid" to uid,
                         "email" to address,
                         "provider" to "gnmail",
                         "authType" to "password",
-                        "password" to mailboxPassword,
                         "imapHost" to config.gnmailImapHost,
                         "imapPort" to config.gnmailImapPort,
                         "smtpHost" to config.gnmailSmtpHost,
                         "smtpPort" to config.gnmailSmtpPort,
                         "label" to "GNmail · $address",
-                        "color" to "#0EA5E9",
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                ).get()
+                        "color" to "#0EA5E9"
+                    ),
+                    StoredCredentials(password = mailboxPassword)
+                )
+            } catch (e: Exception) {
+                // Don't leave a live mailbox and a claimed handle with no account.
+                runCatching { mailserver.deleteMailbox(handle) }
+                runCatching { registryRef.delete().get() }
+                throw e
+            }
 
             audit.audit(adminUid, adminEmail, request.remoteAddr, "gnmail.provision", uid)
-            ResponseEntity.ok(mapOf("success" to true, "address" to address, "accountId" to accountRef.id))
+            ResponseEntity.ok(mapOf("success" to true, "address" to address, "accountId" to accountId))
         } catch (e: Exception) {
             log.error("[admin-api] provision failed", e)
             ResponseEntity.internalServerError().body(mapOf("error" to (e.message ?: "Internal error")))
@@ -125,8 +133,8 @@ class ProvisionController(
     @DeleteMapping("/gnmail/{handle}")
     fun deprovision(
         @PathVariable handle: String,
-        @RequestAttribute(AdminAuthFilter.ATTR_ADMIN_UID) adminUid: String,
-        @RequestAttribute(AdminAuthFilter.ATTR_ADMIN_EMAIL) adminEmail: String?,
+        @RequestAttribute(AuthAttributes.ADMIN_UID) adminUid: String,
+        @RequestAttribute(AuthAttributes.ADMIN_EMAIL) adminEmail: String?,
         request: HttpServletRequest
     ): ResponseEntity<Any> {
         if (handle.length !in 3..30 || !HANDLE_REGEX.matches(handle)) {
@@ -140,14 +148,15 @@ class ProvisionController(
             val ownerUid = registry.getString("uid") ?: ""
 
             mailserver.deleteMailbox(handle)
-            registry.reference.delete()
+            registry.reference.delete().get()
 
             val accounts = firebase.db()
                 .collection("users").document(ownerUid)
                 .collection("accounts")
                 .whereEqualTo("email", "$handle@${mailserver.domain}")
                 .get().get()
-            for (doc in accounts.documents) doc.reference.delete()
+            // Through the vault, so the encrypted credentials go too.
+            for (doc in accounts.documents) runCatching { vault.deleteAccount(ownerUid, doc.id) }
 
             audit.audit(adminUid, adminEmail, request.remoteAddr, "gnmail.deprovision", ownerUid)
             ResponseEntity.ok(mapOf("success" to true))

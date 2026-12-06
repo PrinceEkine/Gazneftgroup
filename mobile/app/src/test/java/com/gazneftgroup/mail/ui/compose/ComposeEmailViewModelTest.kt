@@ -49,7 +49,7 @@ class ComposeEmailViewModelTest {
 
     @Test
     fun `send success flips sent flag`() = runTest(dispatcher) {
-        coEvery { repository.send(any()) } returns AppResult.Success("msg-id")
+        coEvery { repository.send(any(), any()) } returns AppResult.Success("msg-id")
         val vm = viewModel()
         vm.onToChanged("someone@example.com")
         vm.onBodyChanged("hello")
@@ -66,8 +66,8 @@ class ComposeEmailViewModelTest {
 
     @Test
     fun `offline send failure queues the message to the outbox`() = runTest(dispatcher) {
-        coEvery { repository.send(any()) } returns AppResult.Error(AppError.NETWORK)
-        coEvery { repository.enqueue(any(), AppError.NETWORK.userMessage) } returns 1L
+        coEvery { repository.send(any(), any()) } returns AppResult.Error(AppError.NETWORK)
+        coEvery { repository.enqueue(any(), AppError.NETWORK.userMessage, any()) } returns 1L
         val vm = viewModel()
         vm.onToChanged("someone@example.com")
         vm.onBodyChanged("hello")
@@ -77,7 +77,7 @@ class ComposeEmailViewModelTest {
 
         val emailSlot = slot<OutgoingEmail>()
         coVerify(exactly = 1) {
-            repository.enqueue(capture(emailSlot), AppError.NETWORK.userMessage)
+            repository.enqueue(capture(emailSlot), AppError.NETWORK.userMessage, any())
         }
         assertEquals("acct-1", emailSlot.captured.accountId)
         assertEquals("someone@example.com", emailSlot.captured.to)
@@ -93,7 +93,7 @@ class ComposeEmailViewModelTest {
 
     @Test
     fun `non-network send failure surfaces error without queueing`() = runTest(dispatcher) {
-        coEvery { repository.send(any()) } returns AppResult.Error(AppError.AUTH_EXPIRED)
+        coEvery { repository.send(any(), any()) } returns AppResult.Error(AppError.AUTH_EXPIRED)
         val vm = viewModel()
         vm.onToChanged("someone@example.com")
 
@@ -102,7 +102,7 @@ class ComposeEmailViewModelTest {
 
         // Doomed sends (auth, validation, server) stay on screen for
         // explicit retry — queueing those could duplicate or loop forever.
-        coVerify(exactly = 0) { repository.enqueue(any(), any()) }
+        coVerify(exactly = 0) { repository.enqueue(any(), any(), any()) }
         vm.uiState.test {
             val state = awaitItem()
             assertEquals(AppError.AUTH_EXPIRED.userMessage, state.error)
@@ -117,6 +117,6 @@ class ComposeEmailViewModelTest {
         val vm = viewModel()
         vm.send()
         dispatcher.scheduler.advanceUntilIdle()
-        coVerify(exactly = 0) { repository.send(any()) }
+        coVerify(exactly = 0) { repository.send(any(), any()) }
     }
 }

@@ -1,10 +1,9 @@
 package com.gazneftgroup.mail.data.account
 
 import com.gazneftgroup.mail.core.common.IoDispatcher
-import com.gazneftgroup.mail.core.network.ImapConfigDto
+import com.gazneftgroup.mail.core.network.AddAccountRequest
 import com.gazneftgroup.mail.core.network.MailApi
 import com.gazneftgroup.mail.core.network.SimpleSuccessResponse
-import com.gazneftgroup.mail.core.network.SmtpConfigDto
 import com.gazneftgroup.mail.core.network.TestConnectionConfig
 import com.gazneftgroup.mail.core.network.TestConnectionRequest
 import com.gazneftgroup.mail.domain.model.AuthType
@@ -32,9 +31,10 @@ sealed interface ConnectionTest {
 }
 
 /**
- * Linked email accounts, stored under /users/{uid}/accounts in Firestore —
- * the same documents the web client writes, so accounts added on web appear
- * on mobile instantly via snapshot listeners.
+ * Linked email accounts. The app reads account METADATA from Firestore
+ * (/users/{uid}/accounts, written by the backend) so accounts added on web
+ * appear here instantly. Secrets live only on the backend: adding and
+ * removing accounts goes through the API.
  */
 @Singleton
 class AccountRepository @Inject constructor(
@@ -68,42 +68,18 @@ class AccountRepository @Inject constructor(
             .collection("accounts").document(accountId)
             .get().await().toAccount()
 
+    /** Unlinks a mailbox on the server, which also destroys its stored credentials. */
+    suspend fun deleteAccount(accountId: String) = withContext(ioDispatcher) {
+        api.deleteAccount(accountId)
+        Unit
+    }
+
     /**
-     * Wire credentials for the IMAP/SMTP proxy. Secrets are read on demand and
-     * never cached in Room or held in memory beyond the request.
+     * Links a manually-entered account. The password goes to the backend once
+     * over TLS; the server tests IMAP + SMTP, encrypts it, and creates the
+     * account document. It is never written to Firestore by the app and the
+     * app can never read it back.
      */
-    suspend fun getCredentials(accountId: String): AccountCredentials? {
-        val doc = firestore.collection("users").document(requireUid())
-            .collection("accounts").document(accountId)
-            .get().await()
-        val account = doc.toAccount() ?: return null
-        return AccountCredentials(
-            imap = ImapConfigDto(
-                host = account.imapHost,
-                port = account.imapPort,
-                user = account.email,
-                pass = doc.getString("password"),
-            ),
-            smtp = SmtpConfigDto(
-                host = account.smtpHost,
-                port = account.smtpPort,
-                user = account.email,
-                pass = doc.getString("password"),
-            ),
-            authType = if (account.authType == AuthType.OAUTH2) "oauth2" else "password",
-            accessToken = doc.getString("accessToken"),
-            refreshToken = doc.getString("refreshToken"),
-            fromAddress = account.email,
-        )
-    }
-
-    suspend fun deleteAccount(accountId: String) {
-        firestore.collection("users").document(requireUid())
-            .collection("accounts").document(accountId)
-            .delete().await()
-    }
-
-    /** Saves a manually-entered account. Same document shape the web client writes. */
     suspend fun addManualAccount(
         email: String,
         label: String,
@@ -115,56 +91,24 @@ class AccountRepository @Inject constructor(
         password: String,
         color: String,
     ): String = withContext(ioDispatcher) {
-        val uid = requireUid()
-        val doc = firestore.collection("users").document(uid)
-            .collection("accounts")
-            .add(
-                mapOf(
-                    "ownerUid" to uid,
-                    "email" to email.trim(),
-                    "label" to label.ifBlank { email.trim() },
-                    "provider" to provider,
-                    "authType" to "password",
-                    "password" to password,
-                    "imapHost" to imapHost.trim(),
-                    "imapPort" to imapPort,
-                    "smtpHost" to smtpHost.trim(),
-                    "smtpPort" to smtpPort,
-                    "color" to color,
-                    "createdAt" to Instant.now().toString(),
+        try {
+            val response = api.addAccount(
+                AddAccountRequest(
+                    email = email.trim(),
+                    label = label.ifBlank { email.trim() },
+                    provider = provider,
+                    imapHost = imapHost.trim(),
+                    imapPort = imapPort,
+                    smtpHost = smtpHost.trim(),
+                    smtpPort = smtpPort,
+                    password = password,
+                    color = color,
                 )
-            ).await()
-        doc.id
-    }
-
-    /** Saves an account connected via Google/Microsoft OAuth. */
-    suspend fun addOAuthAccount(result: OAuthResult): String = withContext(ioDispatcher) {
-        val uid = requireUid()
-        val preset = when (result.provider) {
-            "google" -> ProviderPresets.Gmail
-            else -> ProviderPresets.Outlook
+            )
+            response.accountId ?: error(response.error ?: "Could not save the account")
+        } catch (e: retrofit2.HttpException) {
+            error(serverErrorMessage(e) ?: "Could not save the account")
         }
-        // Explicit nulls would fail the Firestore security rules; the web SDK drops them.
-        val fields = buildMap<String, Any?> {
-            put("ownerUid", uid)
-            put("email", result.email)
-            put("label", ProviderPresets.defaultLabel(preset, result.displayName))
-            put("provider", preset.id)
-            put("authType", "oauth2")
-            put("accessToken", result.accessToken)
-            put("refreshToken", result.refreshToken)
-            put("expiryDate", result.expiryDate)
-            put("imapHost", preset.imapHost)
-            put("imapPort", preset.imapPort)
-            put("smtpHost", preset.smtpHost)
-            put("smtpPort", preset.smtpPort)
-            put("color", preset.colorHex)
-            put("createdAt", Instant.now().toString())
-        }.filterValues { it != null }
-        val doc = firestore.collection("users").document(uid)
-            .collection("accounts")
-            .add(fields).await()
-        doc.id
     }
 
     suspend fun testConnection(
@@ -216,12 +160,3 @@ class AccountRepository @Inject constructor(
         )
     }
 }
-
-data class AccountCredentials(
-    val imap: ImapConfigDto,
-    val smtp: SmtpConfigDto,
-    val authType: String,
-    val accessToken: String?,
-    val refreshToken: String?,
-    val fromAddress: String,
-)

@@ -1,15 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { apiUrl } from '../lib/apiBase';
+import { apiFetch } from '../lib/apiBase';
 import DOMPurify from 'dompurify';
 import { Mail, Star, Paperclip, Clock, ChevronRight, Inbox, Trash2, RefreshCw, Sparkles, AlertCircle, ArrowDown, Send, FileText, MailOpen, X, Sun, ArrowRight, Save, BellOff } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format } from 'date-fns';
 import { cn } from '../lib/utils';
-import { summarizeEmail, detectPriority, generateSmartReplies } from '../services/aiService';
+import { summarizeEmail, generateSmartReplies } from '../services/aiService';
 import { collection, query, where, onSnapshot, addDoc, doc, deleteDoc, updateDoc } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
 import { ImportDraftModal } from './DraftShareDialog';
 import { folderLabel, resolveImapFolder } from '../lib/mailFolders';
+// Message ids are `${accountId}-${uid}`; the IMAP UID is the numeric tail.
+const uidOf = (msg) => Number(String(msg.id).slice(String(msg.id).lastIndexOf('-') + 1));
 export default function InboxView({ accountId, folder, searchQuery, accounts, onOpenDraft }) {
     const [messages, setMessages] = useState([]);
     const [firestoreDrafts, setFirestoreDrafts] = useState([]);
@@ -55,11 +57,9 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
         setSmartReplies([]);
         if (selectedMessage) {
             // If body is empty, fetch it
+            // AI features run only when the user asks (privacy policy).
             if (!selectedMessage.body) {
                 fetchMessageBody(selectedMessage);
-            }
-            else {
-                handleGenerateReplies();
             }
             // Automatically mark as read if it's currently unread
             if (!selectedMessage.isRead) {
@@ -73,24 +73,9 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
             return;
         const imapFolder = resolveImapFolder(acc.provider, folder);
         try {
-            const response = await fetch(apiUrl('/api/fetch-message-body'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    imapConfig: {
-                        host: acc.imapHost,
-                        port: acc.imapPort,
-                        user: acc.email,
-                        pass: acc.password
-                    },
-                    uid: msg.id.substring(msg.id.indexOf('-') + 1), // Robust UID extraction
-                    folder: imapFolder,
-                    authType: acc.authType,
-                    accessToken: acc.accessToken,
-                    refreshToken: acc.refreshToken
-                })
+            const data = await apiFetch('/api/fetch-message-body', {
+                body: { accountId: acc.id, uid: uidOf(msg), folder: imapFolder },
             });
-            const data = await response.json();
             if (data.success) {
                 const updatedMsg = {
                     ...msg,
@@ -136,30 +121,15 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
         setIsUpdatingFlags(true);
         const newReadStatus = !msg.isRead;
         try {
-            const response = await fetch(apiUrl('/api/update-flags'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    imapConfig: {
-                        host: acc.imapHost,
-                        port: acc.imapPort,
-                        user: acc.email,
-                        pass: acc.password
-                    },
-                    uid: msg.id, // In our types, id is msg.uid
+            const data = await apiFetch('/api/update-flags', {
+                body: {
+                    accountId: acc.id,
+                    uid: uidOf(msg),
                     flags: ["\\Seen"],
                     action: newReadStatus ? 'add' : 'remove',
                     folder: resolveImapFolder(acc.provider, folder),
-                    authType: acc.authType,
-                    accessToken: acc.accessToken,
-                    refreshToken: acc.refreshToken
-                })
+                },
             });
-            const contentType = response.headers.get("content-type");
-            if (!contentType || !contentType.includes("application/json")) {
-                throw new Error("Server returned HTML instead of JSON. Ensure the backend is running.");
-            }
-            const data = await response.json();
             if (data.success) {
                 // Update local state
                 const updatedMessages = messages.map(m => m.id === msg.id ? { ...m, isRead: newReadStatus } : m);
@@ -260,28 +230,9 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
                 // Snoozed resolves to INBOX and is filtered locally below.
                 const imapFolder = resolveImapFolder(acc.provider, folder);
                 try {
-                    const response = await fetch(apiUrl('/api/fetch-emails'), {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            imapConfig: {
-                                host: acc.imapHost,
-                                port: acc.imapPort,
-                                user: acc.email,
-                                pass: acc.password
-                            },
-                            authType: acc.authType,
-                            accessToken: acc.accessToken,
-                            refreshToken: acc.refreshToken,
-                            folder: imapFolder,
-                            limit: currentLimit
-                        })
+                    const data = await apiFetch('/api/fetch-emails', {
+                        body: { accountId: acc.id, folder: imapFolder, limit: currentLimit },
                     });
-                    const contentType = response.headers.get("content-type");
-                    if (!contentType || !contentType.includes("application/json")) {
-                        return { success: false, error: "Server returned HTML instead of JSON" };
-                    }
-                    const data = await response.json();
                     if (data.success) {
                         return {
                             success: true,
@@ -320,46 +271,8 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
                 const sortedMessages = allMessages.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
                 setMessages(sortedMessages);
                 setLoading(false);
-                // Background: Fetch priorities for the first 5 messages
-                (async () => {
-                    const prioritizedMessages = [...sortedMessages];
-                    for (let i = 0; i < Math.min(5, prioritizedMessages.length); i++) {
-                        const msg = prioritizedMessages[i];
-                        try {
-                            // We need the body for priority detection, so fetch it if empty
-                            let body = msg.body;
-                            if (!body) {
-                                const acc = accounts.find(a => a.id === msg.accountId);
-                                if (acc) {
-                                    const imapFolder = resolveImapFolder(acc.provider, folder);
-                                    const resp = await fetch(apiUrl('/api/fetch-message-body'), {
-                                        method: 'POST',
-                                        headers: { 'Content-Type': 'application/json' },
-                                        body: JSON.stringify({
-                                            imapConfig: { host: acc.imapHost, port: acc.imapPort, user: acc.email, pass: acc.password },
-                                            uid: msg.id.substring(msg.id.indexOf('-') + 1),
-                                            folder: imapFolder,
-                                            authType: acc.authType,
-                                            accessToken: acc.accessToken,
-                                            refreshToken: acc.refreshToken
-                                        })
-                                    });
-                                    const data = await resp.json();
-                                    if (data.success)
-                                        body = data.body;
-                                }
-                            }
-                            const priority = await detectPriority(msg.subject, body || "");
-                            setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, priority, body: body || m.body } : m));
-                            // Small delay between requests
-                            if (i < 4)
-                                await new Promise(resolve => setTimeout(resolve, 300));
-                        }
-                        catch (err) {
-                            console.warn(`Background priority detection failed for ${msg.id}:`, err);
-                        }
-                    }
-                })();
+                // No background AI here: message content goes to the AI provider
+                // only when the user taps an AI action.
                 if (errors.length > 0) {
                     console.warn("Some accounts failed to fetch:", errors);
                 }
@@ -390,29 +303,17 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
         setRetryingId(draft.id);
         const draftRef = doc(db, 'users', auth.currentUser.uid, 'drafts', draft.id);
         try {
-            const response = await fetch(apiUrl('/api/send-email'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    smtpConfig: {
-                        host: acc.smtpHost,
-                        port: acc.smtpPort,
-                        user: acc.email,
-                        pass: acc.password,
-                    },
-                    authType: acc.authType,
-                    accessToken: acc.accessToken,
-                    refreshToken: acc.refreshToken,
+            const data = await apiFetch('/api/send-email', {
+                body: {
+                    accountId: acc.id,
                     mailOptions: {
-                        from: `"${acc.label}" <${acc.email}>`,
                         to: draft.to,
                         replyTo: draft.replyTo || undefined,
                         subject: draft.subject,
                         html: draft.body,
                     },
-                }),
+                },
             });
-            const data = await response.json();
             if (data.success) {
                 await deleteDoc(draftRef);
             }
@@ -647,6 +548,10 @@ export default function InboxView({ accountId, folder, searchQuery, accounts, on
                 <button onClick={handleSummarize} disabled={isSummarizing} className="flex items-center gap-2 px-3 py-2 bg-blue-600/10 text-blue-600 dark:text-blue-400 hover:bg-blue-600/20 rounded-lg transition-all text-sm font-medium">
                   <Sparkles size={16} className={cn(isSummarizing && "animate-pulse")}/>
                   <span className="hidden sm:inline">{isSummarizing ? "Summarizing..." : "Summarize"}</span>
+                </button>
+                <button onClick={handleGenerateReplies} disabled={isGeneratingReplies || !selectedMessage.body} className="flex items-center gap-2 px-3 py-2 bg-blue-600/10 text-blue-600 dark:text-blue-400 hover:bg-blue-600/20 rounded-lg transition-all text-sm font-medium" title="Suggest replies with AI">
+                  <Sparkles size={16} className={cn(isGeneratingReplies && "animate-pulse")}/>
+                  <span className="hidden sm:inline">{isGeneratingReplies ? "Thinking..." : "Suggest replies"}</span>
                 </button>
                 <button onClick={() => handleSaveAsTemplate(selectedMessage)} disabled={isSavingTemplate} className="p-2 text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-all" title="Save as template">
                   {isSavingTemplate ? <RefreshCw className="animate-spin" size={18}/> : <Save size={18}/>}

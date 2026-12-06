@@ -18,7 +18,10 @@ import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
+import com.gazneftgroup.mail.core.network.MailApi
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -51,6 +54,7 @@ class AuthRepository @Inject constructor(
     private val auth: FirebaseAuth,
     private val firestore: FirebaseFirestore,
     private val db: AppDatabase,
+    private val api: MailApi,
 ) {
 
     private val exportJson = Json { prettyPrint = true }
@@ -73,12 +77,14 @@ class AuthRepository @Inject constructor(
     suspend fun signIn(email: String, password: String): AppResult<UserProfile> = runAuth {
         auth.signInWithEmailAndPassword(email, password).await()
         ensureProfileDocument()
+        registerPushToken()
         requireNotNull(currentUser)
     }
 
     suspend fun signUp(email: String, password: String): AppResult<UserProfile> = runAuth {
         auth.createUserWithEmailAndPassword(email, password).await()
         ensureProfileDocument()
+        registerPushToken()
         requireNotNull(currentUser)
     }
 
@@ -86,15 +92,50 @@ class AuthRepository @Inject constructor(
     suspend fun signInWithGoogle(idToken: String): AppResult<UserProfile> = runAuth {
         auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()
         ensureProfileDocument()
+        registerPushToken()
         requireNotNull(currentUser)
     }
 
     fun signOut() = auth.signOut()
 
-    /** Signs out and wipes the on-device mail cache. */
+    /**
+     * Signs out and wipes everything this user left on the device: the mail
+     * cache and outbox (Room), and this device's push token, so the next
+     * person on the phone gets none of the previous user's notifications.
+     */
     suspend fun signOutAndClearCache() {
+        unregisterPushToken() // needs the session, so before signOut()
         auth.signOut()
         runCatching { withContext(Dispatchers.IO) { db.clearAllTables() } }
+    }
+
+    /**
+     * Registers this device for new-mail push under the signed-in user.
+     * Called after every sign-in: FirebaseMessagingService.onNewToken only
+     * fires when the token changes, which usually happens before anyone has
+     * signed in, so relying on it alone left most devices unregistered.
+     */
+    suspend fun registerPushToken() {
+        val uid = auth.currentUser?.uid ?: return
+        runCatching {
+            val token = FirebaseMessaging.getInstance().token.await()
+            firestore.collection("users").document(uid)
+                .collection("fcmTokens").document(token)
+                .set(
+                    mapOf("platform" to "android", "updatedAt" to FieldValue.serverTimestamp()),
+                    SetOptions.merge(),
+                ).await()
+        }.onFailure { Log.w(TAG, "Push token registration failed", it) }
+    }
+
+    private suspend fun unregisterPushToken() {
+        val uid = auth.currentUser?.uid ?: return
+        runCatching {
+            val token = FirebaseMessaging.getInstance().token.await()
+            firestore.collection("users").document(uid)
+                .collection("fcmTokens").document(token).delete().await()
+            FirebaseMessaging.getInstance().deleteToken().await()
+        }.onFailure { Log.w(TAG, "Push token removal failed", it) }
     }
 
     /** Deletes the Firebase account and signs out. Best-effort on the delete. */
@@ -223,7 +264,14 @@ class AuthRepository @Inject constructor(
     suspend fun deleteAllUserData(): DeleteAccountOutcome = withContext(Dispatchers.IO) {
         val user = auth.currentUser ?: return@withContext DeleteAccountOutcome.Deleted
         val userRef = firestore.collection("users").document(user.uid)
-        listOf("accounts", "drafts", "templates", "messages").forEach { collection ->
+        // Unlink mailboxes through the backend first, so their encrypted
+        // credentials are destroyed rather than orphaned.
+        runCatching {
+            userRef.collection("accounts").get().await().documents.forEach { doc ->
+                runCatching { api.deleteAccount(doc.id) }
+            }
+        }
+        listOf("accounts", "drafts", "templates", "messages", "fcmTokens").forEach { collection ->
             var page = userRef.collection(collection).limit(400).get().await()
             while (!page.isEmpty) {
                 val batch = firestore.batch()

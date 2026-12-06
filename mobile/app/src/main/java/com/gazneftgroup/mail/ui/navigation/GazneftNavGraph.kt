@@ -37,7 +37,7 @@ object Routes {
     const val COMPOSE = "compose?accountId={accountId}&to={to}&subject={subject}"
     const val ACCOUNTS = "accounts"
     const val ADD_ACCOUNT = "add_account"
-    const val OAUTH_CALLBACK = "oauth/callback?provider={provider}&payload={payload}"
+    const val OAUTH_CALLBACK = "oauth/callback?status={status}&code={code}&email={email}&message={message}"
     const val SETTINGS = "settings"
     const val HELP = "help"
     const val DELIVERABILITY = "deliverability"
@@ -182,12 +182,13 @@ fun GazneftNavGraph(authViewModel: AuthViewModel = hiltViewModel()) {
         composable(
             Routes.OAUTH_CALLBACK,
             arguments = listOf(
-                navArgument("provider") { type = NavType.StringType; defaultValue = "" },
-                navArgument("payload") { type = NavType.StringType; defaultValue = "" },
-                navArgument("state") { type = NavType.StringType; defaultValue = "" },
+                navArgument("status") { type = NavType.StringType; defaultValue = "" },
+                navArgument("code") { type = NavType.StringType; defaultValue = "" },
+                navArgument("email") { type = NavType.StringType; defaultValue = "" },
+                navArgument("message") { type = NavType.StringType; defaultValue = "" },
             ),
             deepLinks = listOf(
-                navDeepLink { uriPattern = "gnmail://oauth/callback?provider={provider}&state={state}&payload={payload}" }
+                navDeepLink { uriPattern = "gnmail://oauth/callback?status={status}&code={code}&email={email}&message={message}" }
             ),
             enterTransition = { GazneftMotion.fadeEnter },
             exitTransition = { GazneftMotion.fadeExit },

@@ -57,7 +57,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gazneftgroup.mail.core.network.MailApi
 import com.gazneftgroup.mail.data.account.AccountRepository
-import com.gazneftgroup.mail.data.account.OAuthStateStore
 import com.gazneftgroup.mail.data.account.ConnectionTest
 import com.gazneftgroup.mail.domain.model.ProviderPreset
 import com.gazneftgroup.mail.domain.model.ProviderPresets
@@ -99,7 +98,6 @@ data class AddAccountUiState(
 class AddAccountViewModel @Inject constructor(
     private val accountRepository: AccountRepository,
     private val api: MailApi,
-    private val oauthState: OAuthStateStore,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AddAccountUiState())
@@ -139,10 +137,10 @@ class AddAccountViewModel @Inject constructor(
         _uiState.update { it.copy(isFetchingOAuthUrl = true, error = null) }
         viewModelScope.launch {
             try {
-                // Fresh nonce per attempt: the callback screen only accepts a
-                // deeplink echoing this value, so injected replies fail (M-2).
-                val nonce = oauthState.issue()
-                val response = if (oauthProvider == "google") api.googleAuthUrl(state = nonce) else api.microsoftAuthUrl(state = nonce)
+                // Authenticated request: the server mints a single-use `state`
+                // bound to this user, and on return stores the tokens itself.
+                // The app never sees them, so there is nothing to inject.
+                val response = if (oauthProvider == "google") api.googleAuthUrl() else api.microsoftAuthUrl()
                 val url = response.url
                 if (url.isNullOrBlank()) {
                     _uiState.update { it.copy(error = response.error ?: "Couldn't start sign-in. Try again.") }

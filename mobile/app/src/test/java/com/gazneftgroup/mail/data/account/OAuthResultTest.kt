@@ -1,64 +1,52 @@
 package com.gazneftgroup.mail.data.account
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OAuthResultTest {
 
-    @Test
-    fun `parses google payload`() {
-        val payload = """{"tokens":{"access_token":"ya29.a","refresh_token":"1//r","expiry_date":1893456000000},"userInfo":{"email":"ada@gmail.com","name":"Ada"}}"""
-        val result = OAuthResult.parse("google", payload)
-        assertNotNull(result)
-        assertEquals("google", result!!.provider)
-        assertEquals("ada@gmail.com", result.email)
-        assertEquals("Ada", result.displayName)
-        assertEquals("ya29.a", result.accessToken)
-        assertEquals("1//r", result.refreshToken)
-        assertEquals(1893456000000L, result.expiryDate)
+    private companion object {
+        const val CODE = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     }
 
     @Test
-    fun `parses microsoft payload and normalises expires_in`() {
-        val before = System.currentTimeMillis()
-        val payload = """{"tokens":{"access_token":"EwA","refresh_token":"M.R3","expires_in":3600},"userInfo":{"email":"ada@outlook.com","name":"Ada L"}}"""
-        val result = OAuthResult.parse("microsoft", payload)
-        assertNotNull(result)
-        assertEquals("microsoft", result!!.provider)
-        assertEquals("ada@outlook.com", result.email)
-        assertEquals("Ada L", result.displayName)
-        assertEquals("EwA", result.accessToken)
-        assertEquals("M.R3", result.refreshToken)
-        assertTrue(result.expiryDate!! in before + 3_599_000..before + 3_601_000 + 5_000)
+    fun `ok status with a claim code and address is a linked result`() {
+        assertEquals(
+            OAuthResult.Linked(CODE, "ada@example.com"),
+            OAuthResult.parse("ok", CODE, " ada@example.com ", null),
+        )
     }
 
     @Test
-    fun `tolerates missing optional fields`() {
-        val payload = """{"tokens":{"access_token":"x"},"userInfo":{"email":"a@b.c"}}"""
-        val result = OAuthResult.parse("google", payload)
-        assertNotNull(result)
-        assertEquals("", result!!.displayName)
-        assertEquals(null, result.refreshToken)
-        assertEquals(null, result.expiryDate)
+    fun `ok status without a well-formed claim code is treated as failure`() {
+        assertTrue(OAuthResult.parse("ok", null, "ada@example.com", null) is OAuthResult.Failed)
+        assertTrue(OAuthResult.parse("ok", "short", "ada@example.com", null) is OAuthResult.Failed)
     }
 
     @Test
-    fun `rejects unknown providers`() {
-        val payload = """{"tokens":{"access_token":"x"},"userInfo":{"email":"a@b.c"}}"""
-        assertNull(OAuthResult.parse("yahoo", payload))
-        assertNull(OAuthResult.parse(null, payload))
-        assertNull(OAuthResult.parse("", payload))
+    fun `ok status without a usable address is treated as failure`() {
+        assertTrue(OAuthResult.parse("ok", CODE, "", null) is OAuthResult.Failed)
+        assertTrue(OAuthResult.parse("ok", CODE, "not-an-address", null) is OAuthResult.Failed)
     }
 
     @Test
-    fun `rejects payloads without email or token`() {
-        assertNull(OAuthResult.parse("google", null))
-        assertNull(OAuthResult.parse("google", ""))
-        assertNull(OAuthResult.parse("google", "not json"))
-        assertNull(OAuthResult.parse("google", """{"tokens":{"access_token":"x"},"userInfo":{}}"""))
-        assertNull(OAuthResult.parse("google", """{"tokens":{},"userInfo":{"email":"a@b.c"}}"""))
+    fun `error status carries the server message`() {
+        assertEquals(
+            OAuthResult.Failed("Sign-in was cancelled."),
+            OAuthResult.parse("error", null, null, "Sign-in was cancelled."),
+        )
+    }
+
+    @Test
+    fun `missing or unknown status falls back to a generic error`() {
+        assertTrue(OAuthResult.parse(null, null, null, null) is OAuthResult.Failed)
+        assertTrue(OAuthResult.parse("token", CODE, "a@b.c", null) is OAuthResult.Failed)
+    }
+
+    @Test
+    fun `long text from a forged link is truncated`() {
+        val result = OAuthResult.parse("error", null, null, "x".repeat(5000)) as OAuthResult.Failed
+        assertEquals(200, result.message.length)
     }
 }

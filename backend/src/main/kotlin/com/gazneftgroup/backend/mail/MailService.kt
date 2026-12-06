@@ -32,7 +32,10 @@ import java.util.Properties
  * state is held between requests, so this scales by replica count.
  */
 @Service
-class MailService(private val oauth: OAuthService) {
+class MailService(
+    private val oauth: OAuthService,
+    private val guard: MailHostGuard
+) {
 
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -42,7 +45,7 @@ class MailService(private val oauth: OAuthService) {
     fun sendEmail(req: SendEmailRequest): String {
         val smtp = req.smtpConfig ?: throw IllegalArgumentException("Missing configuration or mail options")
         val options = req.mailOptions ?: throw IllegalArgumentException("Missing configuration or mail options")
-        require(smtp.host.isNotBlank()) { "Missing SMTP host" }
+        guard.check(smtp.host, smtp.port, MailHostGuard.Kind.SMTP)
 
         val (user, secret) = smtpCredentials(smtp, req)
         val props = Properties()
@@ -51,8 +54,12 @@ class MailService(private val oauth: OAuthService) {
         props["mail.smtp.auth"] = "true"
         props["mail.smtp.ssl.enable"] = (smtp.port == 465).toString()
         props["mail.smtp.starttls.enable"] = (smtp.port != 465).toString()
+        // Refuse plaintext: STARTTLS must succeed, and the certificate must match the host.
+        props["mail.smtp.starttls.required"] = (smtp.port != 465).toString()
+        props["mail.smtp.ssl.checkserveridentity"] = "true"
         props["mail.smtp.connectiontimeout"] = "15000"
         props["mail.smtp.timeout"] = "60000"
+        props["mail.smtp.writetimeout"] = "60000"
         if (req.authType == "oauth2") {
             props["mail.smtp.auth.mechanisms"] = "XOAUTH2"
             props["mail.smtp.auth.login.disable"] = "true"
@@ -106,6 +113,23 @@ class MailService(private val oauth: OAuthService) {
         } catch (e: Exception) {
             throw RuntimeException(mapSmtpError(e.message ?: "Send failed"))
         }
+    }
+
+    /**
+     * Builds a send request for a vault-resolved account. The From address is
+     * always the account's own address — a client cannot send as someone else
+     * through a mailbox it happens to own.
+     */
+    fun sendRequestFor(account: ResolvedAccount, options: MailOptions): SendEmailRequest {
+        val display = account.label.filterNot { it == '"' || it == '\\' || it == '\r' || it == '\n' }.take(80)
+        return SendEmailRequest(
+            accountId = account.id,
+            smtpConfig = account.smtp,
+            authType = account.authType,
+            accessToken = account.accessToken,
+            refreshToken = account.refreshToken,
+            mailOptions = options.copy(from = "\"$display\" <${account.email}>")
+        )
     }
 
     private fun smtpCredentials(
@@ -307,12 +331,15 @@ class MailService(private val oauth: OAuthService) {
     }
 
     fun testSmtpConnection(cfg: ImapConfig) {
+        guard.check(cfg.host, cfg.port, MailHostGuard.Kind.SMTP)
         val props = Properties()
         props["mail.smtp.host"] = cfg.host
         props["mail.smtp.port"] = cfg.port.toString()
         props["mail.smtp.auth"] = "true"
         props["mail.smtp.ssl.enable"] = (cfg.port == 465).toString()
         props["mail.smtp.starttls.enable"] = (cfg.port != 465).toString()
+        props["mail.smtp.starttls.required"] = (cfg.port != 465).toString()
+        props["mail.smtp.ssl.checkserveridentity"] = "true"
         props["mail.smtp.connectiontimeout"] = "15000"
         props["mail.smtp.timeout"] = "30000"
         val transport = Session.getInstance(props).getTransport("smtp")
@@ -331,12 +358,14 @@ class MailService(private val oauth: OAuthService) {
         accessToken: String?,
         refreshToken: String?
     ): IMAPStore {
-        require(cfg.host.isNotBlank()) { "Missing IMAP host" }
+        guard.check(cfg.host, cfg.port, MailHostGuard.Kind.IMAP)
         val props = Properties()
         props["mail.imap.host"] = cfg.host
         props["mail.imap.port"] = cfg.port.toString()
         props["mail.imap.ssl.enable"] = (cfg.port == 993).toString()
         props["mail.imap.starttls.enable"] = (cfg.port != 993).toString()
+        props["mail.imap.starttls.required"] = (cfg.port != 993).toString()
+        props["mail.imap.ssl.checkserveridentity"] = "true"
         props["mail.imap.connectiontimeout"] = "15000"
         props["mail.imap.timeout"] = "60000"
 
@@ -363,7 +392,7 @@ class MailService(private val oauth: OAuthService) {
 
     /**
      * Opens [folder], fuzzy-matching provider folder names on failure
-     * (Outlook localizes them) and falling back to INBOX last.
+     * (Outlook localizes them). Never substitutes INBOX for a missing folder.
      */
     private fun openFolderWithFallback(store: IMAPStore, folder: String, mode: Int): Folder {
         try {
@@ -395,8 +424,11 @@ class MailService(private val oauth: OAuthService) {
             log.info("[IMAP] Found matching folder for \"$folder\": ${match.fullName}")
             return match.apply { open(mode) }
         }
-        log.warn("[IMAP] No match found for \"$folder\", falling back to INBOX")
-        return store.getFolder("INBOX").apply { open(mode) }
+        // No silent INBOX fallback: acting on INBOX when the caller named
+        // another folder showed the wrong mail and could flag the wrong
+        // message (UIDs are per-folder).
+        log.warn("[IMAP] No match found for \"$folder\"")
+        throw IllegalArgumentException("Folder \"$folder\" was not found on this mailbox")
     }
 
     // ------------------------------------------------------------ LIST parse

@@ -20,6 +20,14 @@ class GlobalExceptionHandler {
     fun firebaseNotConfigured(e: FirebaseNotConfiguredException): ResponseEntity<Map<String, String>> =
         ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(mapOf("error" to (e.message ?: "Firebase not configured")))
 
+    @ExceptionHandler(com.gazneftgroup.backend.mail.CredentialsNotConfiguredException::class)
+    fun credentialsNotConfigured(e: RuntimeException): ResponseEntity<Map<String, String>> =
+        ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(mapOf("error" to "Mail credential storage is not configured on this server"))
+
+    @ExceptionHandler(com.gazneftgroup.backend.mail.AccountNotFoundException::class)
+    fun accountNotFound(e: RuntimeException): ResponseEntity<Map<String, String>> =
+        ResponseEntity.status(HttpStatus.NOT_FOUND).body(mapOf("error" to (e.message ?: "Mail account not found")))
+
     @ExceptionHandler(IllegalArgumentException::class)
     fun badRequest(e: IllegalArgumentException): ResponseEntity<Map<String, String>> =
         ResponseEntity.badRequest().body(mapOf("error" to (e.message ?: "Bad request")))

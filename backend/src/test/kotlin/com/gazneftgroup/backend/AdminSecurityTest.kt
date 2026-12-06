@@ -62,4 +62,24 @@ class AdminSecurityTest {
                 status { isUnauthorized() }
             }
     }
+
+    @Test
+    fun `percent-encoded paths do not bypass the gate`() {
+        // `%75` is `u`: Spring decodes it while routing, so this reaches
+        // UsersController. The gate decides on the mapped handler, not the URI.
+        // URI (not a String template) so MockMvc sends `%75` as-is instead of re-encoding it.
+        mockMvc.get(java.net.URI("/api/%75sers"))
+            .andExpect {
+                status { isUnauthorized() }
+            }
+    }
+
+    @Test
+    fun `a malformed token is rejected, not passed through`() {
+        val status = mockMvc.get("/api/users") {
+            header("Authorization", "Bearer not-a-real-token")
+        }.andReturn().response.status
+        // 401 with Firebase configured, 503 without credentials (CI): never 2xx.
+        kotlin.test.assertTrue(status == 401 || status == 503, "unexpected status $status")
+    }
 }

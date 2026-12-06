@@ -36,9 +36,9 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.gazneftgroup.mail.data.account.AccountRepository
+import com.gazneftgroup.mail.core.network.CompleteOAuthRequest
+import com.gazneftgroup.mail.core.network.MailApi
 import com.gazneftgroup.mail.data.account.OAuthResult
-import com.gazneftgroup.mail.data.account.OAuthStateStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,58 +52,47 @@ sealed interface OAuthCallbackUiState {
     data class Error(val message: String) : OAuthCallbackUiState
 }
 
+/**
+ * Result of the OAuth round trip. The backend already stored the tokens
+ * under the signed-in user before redirecting here, so this screen only
+ * reports the outcome — the deep link carries no tokens and no state worth
+ * forging (a fake "ok" link links nothing; the account list is the truth).
+ */
+/**
+ * Finishes the OAuth round trip: redeems the deep link's claim code as the
+ * signed-in user. The backend links the mailbox only if this user started
+ * the flow, so a deep link fired by another app links nothing.
+ */
 @HiltViewModel
 class OAuthCallbackViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
-    private val accountRepository: AccountRepository,
-    private val oauthState: OAuthStateStore,
+    private val api: MailApi,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow<OAuthCallbackUiState>(OAuthCallbackUiState.Saving)
     val uiState: StateFlow<OAuthCallbackUiState> = _uiState.asStateFlow()
 
-    private var handled = false
-
     init {
-        val provider: String? = savedStateHandle["provider"]
-        val payload: String? = savedStateHandle["payload"]
-        val state: String? = savedStateHandle["state"]
-        // Reject deeplinks that don't match our own outstanding request:
-        // any on-device app can fire the custom scheme (M-2).
-        if (!oauthState.consume(state)) {
-            _uiState.value = OAuthCallbackUiState.Error(
-                "This sign-in reply doesn't match your request. Please try connecting again."
-            )
-        } else {
-            handle(provider, payload)
-        }
-    }
-
-    fun retry(provider: String?, payload: String?) {
-        _uiState.value = OAuthCallbackUiState.Saving
-        handle(provider, payload)
-    }
-
-    private fun handle(provider: String?, payload: String?) {
-        if (handled) return
-        handled = true
-        viewModelScope.launch {
-            val result = OAuthResult.parse(provider, payload)
-            if (result == null) {
-                _uiState.value = OAuthCallbackUiState.Error(
-                    "The sign-in reply was incomplete. Please try connecting again."
-                )
-                handled = false
-                return@launch
-            }
-            runCatching { accountRepository.addOAuthAccount(result) }
-                .onSuccess { _uiState.value = OAuthCallbackUiState.Success(result.email) }
-                .onFailure { e ->
-                    handled = false
-                    _uiState.value = OAuthCallbackUiState.Error(
-                        e.message ?: "Couldn't save this account. Try again."
+        when (val result = OAuthResult.parse(
+            status = savedStateHandle["status"],
+            code = savedStateHandle["code"],
+            email = savedStateHandle["email"],
+            message = savedStateHandle["message"],
+        )) {
+            is OAuthResult.Failed -> _uiState.value = OAuthCallbackUiState.Error(result.message)
+            is OAuthResult.Linked -> viewModelScope.launch {
+                _uiState.value = try {
+                    api.completeOAuth(CompleteOAuthRequest(result.code))
+                    OAuthCallbackUiState.Success(result.email)
+                } catch (e: retrofit2.HttpException) {
+                    OAuthCallbackUiState.Error(
+                        if (e.code() == 404) "This sign-in has expired or belongs to another account. Connect again."
+                        else "Couldn't finish connecting that mailbox. Try again."
                     )
+                } catch (e: Exception) {
+                    OAuthCallbackUiState.Error("Can't reach GNmail. Check your connection and try again.")
                 }
+            }
         }
     }
 }

@@ -1,122 +1,82 @@
 package com.gazneftgroup.backend.mail
 
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.gazneftgroup.backend.config.AppConfig
-import jakarta.servlet.http.HttpServletRequest
+import com.gazneftgroup.backend.config.AuthAttributes
+import com.gazneftgroup.backend.config.UserEndpoint
 import org.slf4j.LoggerFactory
-import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
-import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.RequestAttribute
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
-import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 
 /**
- * Stateless mail proxy: OAuth, IMAP/SMTP bridging and AI assist.
- * Paths and payloads are identical to the old Express proxy so the web,
- * Android and scheduler clients work unchanged.
+ * Mail proxy for signed-in users.
+ *
+ * Every route needs a Firebase ID token ([UserEndpoint]) and names the
+ * mailbox by `accountId`. The server loads that account's settings and
+ * secrets from the vault after checking it belongs to the caller — clients
+ * never send hosts, passwords or tokens, and any they do send are ignored.
  */
+@UserEndpoint
 @RestController
 @RequestMapping("/api")
 class MailController(
-    private val config: AppConfig,
-    private val oauth: OAuthService,
+    private val vault: CredentialVault,
+    private val sendKeys: SendKeys,
+    private val limiter: com.gazneftgroup.backend.config.UserRateLimiter,
     private val mail: MailService,
-    private val ai: AiService,
-    private val json: ObjectMapper
+    private val ai: AiService
 ) {
 
     private val log = LoggerFactory.getLogger(javaClass)
 
-    // ----------------------------------------------------------------- status
-
-    /**
-     * Availability probe for the connect buttons. Booleans only — never
-     * secrets. Lets clients hide OAuth options the server isn't configured
-     * for instead of failing on click.
-     */
-    @GetMapping("/auth/status")
-    fun authStatus(): Map<String, Boolean> = mapOf(
-        "google" to config.googleConfigured,
-        "microsoft" to config.microsoftConfigured
-    )
-
-    // ----------------------------------------------------------------- Google
-
-    @GetMapping("/auth/google/url")
-    fun googleUrl(
-        @RequestParam(required = false) platform: String?,
-        @RequestParam(required = false) state: String?
-    ): ResponseEntity<Any> = try {
-        ResponseEntity.ok(oauth.googleAuthUrl(platform, state))
-    } catch (e: Exception) {
-        ResponseEntity.internalServerError().body(mapOf("error" to (e.message ?: "Failed")))
+    companion object {
+        private val SEND_KEY = Regex("^[A-Za-z0-9_-]{8,100}$")
     }
 
-    @GetMapping("/auth/google/callback", produces = [MediaType.TEXT_HTML_VALUE])
-    fun googleCallback(
-        @RequestParam(required = false) code: String?,
-        @RequestParam(required = false) state: String?
-    ): ResponseEntity<String> {
-        if (code.isNullOrBlank()) return ResponseEntity.internalServerError().body("Authentication failed")
-        return try {
-            val (tokens, userInfo) = oauth.exchangeGoogleCode(code)
-            if (oauth.isAndroidState(state)) {
-                ok(androidCallbackPage("google", tokens, userInfo, state!!))
-            } else {
-                ok(webCallbackPage("GOOGLE_AUTH_SUCCESS", tokens, userInfo))
-            }
-        } catch (e: Exception) {
-            log.error("OAuth Error: {}", e.message)
-            ResponseEntity.internalServerError().body("Authentication failed")
-        }
-    }
-
-    // -------------------------------------------------------------- Microsoft
-
-    @GetMapping("/auth/microsoft/url")
-    fun microsoftUrl(
-        @RequestParam(required = false) platform: String?,
-        @RequestParam(required = false) state: String?
-    ): ResponseEntity<Any> = try {
-        ResponseEntity.ok(oauth.microsoftAuthUrl(platform, state))
-    } catch (e: Exception) {
-        ResponseEntity.internalServerError().body(mapOf("error" to (e.message ?: "Failed")))
-    }
-
-    @GetMapping("/auth/microsoft/callback", produces = [MediaType.TEXT_HTML_VALUE])
-    fun microsoftCallback(
-        @RequestParam(required = false) code: String?,
-        @RequestParam(required = false) state: String?
-    ): ResponseEntity<String> {
-        if (code.isNullOrBlank()) return ResponseEntity.internalServerError().body("Authentication failed")
-        return try {
-            val (tokens, userInfo) = oauth.exchangeMicrosoftCode(code)
-            if (oauth.isAndroidState(state)) {
-                ok(androidCallbackPage("microsoft", tokens, userInfo, state!!))
-            } else {
-                ok(webCallbackPage("MICROSOFT_AUTH_SUCCESS", tokens, userInfo))
-            }
-        } catch (e: Exception) {
-            log.error("Microsoft OAuth Error: {}", e.message)
-            ResponseEntity.internalServerError().body("Authentication failed")
-        }
-    }
+    @ExceptionHandler(AccountNotFoundException::class)
+    fun accountNotFound(e: AccountNotFoundException): ResponseEntity<Any> =
+        ResponseEntity.status(404).body(mapOf("error" to (e.message ?: "Mail account not found")))
 
     // ------------------------------------------------------------------- send
 
     @PostMapping("/send-email")
-    fun sendEmail(@RequestBody req: SendEmailRequest, request: HttpServletRequest): ResponseEntity<Any> {
-        logPostSize(request)
-        if (req.smtpConfig == null || req.mailOptions == null) {
-            return ResponseEntity.badRequest().body(mapOf("error" to "Missing configuration or mail options"))
+    fun sendEmail(
+        @RequestBody req: SendEmailRequest,
+        @RequestAttribute(AuthAttributes.USER_UID) uid: String
+    ): ResponseEntity<Any> {
+        val options = req.mailOptions
+            ?: return ResponseEntity.badRequest().body(mapOf("error" to "Missing mail options"))
+        val account = vault.resolve(uid, req.accountId)
+        val key = req.idempotencyKey
+        if (key != null && !SEND_KEY.matches(key)) {
+            return ResponseEntity.badRequest().body(mapOf("error" to "Invalid idempotency key"))
+        }
+        val keyRef = key?.let { sendKeys.ref(uid, it) }
+        if (keyRef != null) {
+            when (sendKeys.reserve(keyRef)) {
+                SendKeys.Reservation.ALREADY_SENT ->
+                    return ResponseEntity.ok(mapOf("success" to true, "duplicate" to true))
+                SendKeys.Reservation.IN_FLIGHT ->
+                    return ResponseEntity.status(409).body(
+                        mapOf("error" to "This message may already have been sent. Check your Sent folder before retrying.")
+                    )
+                SendKeys.Reservation.RESERVED -> Unit
+            }
         }
         return try {
-            val messageId = mail.sendEmail(req)
+            val messageId = mail.sendEmail(mail.sendRequestFor(account, options))
+            keyRef?.let { sendKeys.markSent(it) }
             ResponseEntity.ok(mapOf("success" to true, "messageId" to messageId))
+        } catch (e: IllegalArgumentException) {
+            keyRef?.let { sendKeys.release(it) }
+            ResponseEntity.badRequest().body(mapOf("error" to (e.message ?: "Bad request")))
         } catch (e: Exception) {
+            // The provider refused or we couldn't connect: nothing was sent,
+            // so free the key for a genuine retry.
+            keyRef?.let { sendKeys.release(it) }
             log.error("SMTP Error: {}", e.message)
             ResponseEntity.internalServerError().body(mapOf("error" to (e.message ?: "Send failed")))
         }
@@ -125,13 +85,21 @@ class MailController(
     // ------------------------------------------------------------------- read
 
     @PostMapping("/fetch-emails")
-    fun fetchEmails(@RequestBody req: FetchEmailsRequest, request: HttpServletRequest): ResponseEntity<Any> {
-        logPostSize(request)
-        if (req.imapConfig == null) {
-            return ResponseEntity.badRequest().body(mapOf("error" to "Missing IMAP configuration"))
-        }
+    fun fetchEmails(
+        @RequestBody req: FetchEmailsRequest,
+        @RequestAttribute(AuthAttributes.USER_UID) uid: String
+    ): ResponseEntity<Any> {
+        val account = vault.resolve(uid, req.accountId)
         return try {
-            val messages = mail.fetchEmails(req).map {
+            val messages = mail.fetchEmails(
+                req.copy(
+                    imapConfig = account.imap,
+                    authType = account.authType,
+                    accessToken = account.accessToken,
+                    refreshToken = account.refreshToken,
+                    limit = req.limit.coerceIn(1, 200)
+                )
+            ).map {
                 mapOf(
                     "uid" to it.uid,
                     "seq" to it.seq,
@@ -146,6 +114,8 @@ class MailController(
                 )
             }
             ResponseEntity.ok(mapOf("success" to true, "messages" to messages))
+        } catch (e: IllegalArgumentException) {
+            ResponseEntity.badRequest().body(mapOf("error" to (e.message ?: "Bad request")))
         } catch (e: Exception) {
             log.error("IMAP Error: {}", e.message)
             ResponseEntity.internalServerError().body(mapOf("error" to (e.message ?: "IMAP error")))
@@ -153,13 +123,20 @@ class MailController(
     }
 
     @PostMapping("/list-folders")
-    fun listFolders(@RequestBody req: ListFoldersRequest, request: HttpServletRequest): ResponseEntity<Any> {
-        logPostSize(request)
-        if (req.imapConfig == null) {
-            return ResponseEntity.badRequest().body(mapOf("error" to "Missing IMAP configuration"))
-        }
+    fun listFolders(
+        @RequestBody req: ListFoldersRequest,
+        @RequestAttribute(AuthAttributes.USER_UID) uid: String
+    ): ResponseEntity<Any> {
+        val account = vault.resolve(uid, req.accountId)
         return try {
-            val folders = mail.listFolders(req).map {
+            val folders = mail.listFolders(
+                req.copy(
+                    imapConfig = account.imap,
+                    authType = account.authType,
+                    accessToken = account.accessToken,
+                    refreshToken = account.refreshToken
+                )
+            ).map {
                 mapOf(
                     "path" to it.path,
                     "name" to it.name,
@@ -169,6 +146,8 @@ class MailController(
                 )
             }
             ResponseEntity.ok(mapOf("success" to true, "folders" to folders))
+        } catch (e: IllegalArgumentException) {
+            ResponseEntity.badRequest().body(mapOf("error" to (e.message ?: "Bad request")))
         } catch (e: Exception) {
             log.error("IMAP Error: {}", e.message)
             ResponseEntity.internalServerError().body(mapOf("error" to (e.message ?: "IMAP error")))
@@ -176,14 +155,21 @@ class MailController(
     }
 
     @PostMapping("/fetch-message-body")
-    fun fetchMessageBody(@RequestBody req: FetchMessageBodyRequest, request: HttpServletRequest): ResponseEntity<Any> {
-        logPostSize(request)
-        if (req.imapConfig == null || req.uid <= 0) {
-            return ResponseEntity.badRequest().body(mapOf("error" to "Missing configuration or UID"))
-        }
+    fun fetchMessageBody(
+        @RequestBody req: FetchMessageBodyRequest,
+        @RequestAttribute(AuthAttributes.USER_UID) uid: String
+    ): ResponseEntity<Any> {
+        if (req.uid <= 0) return ResponseEntity.badRequest().body(mapOf("error" to "Missing message UID"))
+        val account = vault.resolve(uid, req.accountId)
         return try {
-            val body = mail.fetchMessageBody(req)
-                ?: return ResponseEntity.status(404).body(mapOf("error" to "Message not found"))
+            val body = mail.fetchMessageBody(
+                req.copy(
+                    imapConfig = account.imap,
+                    authType = account.authType,
+                    accessToken = account.accessToken,
+                    refreshToken = account.refreshToken
+                )
+            ) ?: return ResponseEntity.status(404).body(mapOf("error" to "Message not found"))
             val unsubscribe = if (body.unsubscribeUrl != null || body.unsubscribeMailto != null) {
                 mapOf("url" to body.unsubscribeUrl, "mailto" to body.unsubscribeMailto)
             } else null
@@ -204,6 +190,8 @@ class MailController(
                     }
                 )
             )
+        } catch (e: IllegalArgumentException) {
+            ResponseEntity.badRequest().body(mapOf("error" to (e.message ?: "Bad request")))
         } catch (e: Exception) {
             log.error("IMAP Body Fetch Error: {}", e.message)
             ResponseEntity.internalServerError().body(mapOf("error" to (e.message ?: "IMAP error")))
@@ -211,13 +199,23 @@ class MailController(
     }
 
     @PostMapping("/update-flags")
-    fun updateFlags(@RequestBody req: UpdateFlagsRequest, request: HttpServletRequest): ResponseEntity<Any> {
-        logPostSize(request)
-        if (req.imapConfig == null || req.uid <= 0 || req.flags == null || req.action == null) {
+    fun updateFlags(
+        @RequestBody req: UpdateFlagsRequest,
+        @RequestAttribute(AuthAttributes.USER_UID) uid: String
+    ): ResponseEntity<Any> {
+        if (req.uid <= 0 || req.flags == null || req.action == null) {
             return ResponseEntity.badRequest().body(mapOf("error" to "Missing required parameters"))
         }
+        val account = vault.resolve(uid, req.accountId)
         return try {
-            mail.updateFlags(req)
+            mail.updateFlags(
+                req.copy(
+                    imapConfig = account.imap,
+                    authType = account.authType,
+                    accessToken = account.accessToken,
+                    refreshToken = account.refreshToken
+                )
+            )
             ResponseEntity.ok(mapOf("success" to true))
         } catch (e: IllegalArgumentException) {
             ResponseEntity.badRequest().body(mapOf("error" to (e.message ?: "Bad request")))
@@ -230,8 +228,14 @@ class MailController(
     // --------------------------------------------------------------------- AI
 
     @PostMapping("/ai/assist")
-    fun aiAssist(@RequestBody req: AiAssistRequest, request: HttpServletRequest): ResponseEntity<Any> {
-        logPostSize(request)
+    fun aiAssist(
+        @RequestBody req: AiAssistRequest,
+        @RequestAttribute(AuthAttributes.USER_UID) uid: String
+    ): ResponseEntity<Any> {
+        // 30 AI calls per user per minute: generous for a person, useless for a script.
+        if (!limiter.allow("ai", uid, 30)) {
+            return ResponseEntity.status(429).body(mapOf("error" to "Too many AI requests. Try again in a minute."))
+        }
         return try {
             val text = ai.assist(req.task, req.subject, req.body, req.instruction)
             ResponseEntity.ok(mapOf("success" to true, "text" to text))
@@ -244,83 +248,5 @@ class MailController(
                 mapOf("error" to "The AI service is unavailable right now. Try again in a moment.")
             )
         }
-    }
-
-    // ------------------------------------------------------------------- test
-
-    @PostMapping("/test-connection")
-    fun testConnection(@RequestBody req: TestConnectionRequest): ResponseEntity<Any> {
-        val cfg = req.config
-            ?: return ResponseEntity.badRequest().body(mapOf("error" to "Missing configuration"))
-        return try {
-            if (req.type == "smtp") mail.testSmtpConnection(cfg) else mail.testImapConnection(cfg)
-            ResponseEntity.ok(mapOf("success" to true))
-        } catch (e: Exception) {
-            ResponseEntity.internalServerError().body(mapOf("error" to (e.message ?: "Connection failed")))
-        }
-    }
-
-    // ---------------------------------------------------------------- helpers
-
-    private fun logPostSize(request: HttpServletRequest) {
-        val size = request.getHeader("content-length")?.toLongOrNull() ?: 0
-        if (size > 0) {
-            log.info("[Server] Incoming POST request to ${request.requestURI} - Size: %.2f MB", size / 1024.0 / 1024.0)
-        }
-    }
-
-    private fun ok(html: String): ResponseEntity<String> =
-        ResponseEntity.ok().contentType(MediaType.TEXT_HTML).body(html)
-
-    /** Returns the tokens to the popup window that started the flow. */
-    private fun webCallbackPage(type: String, tokens: Map<String, Any>, userInfo: Map<String, Any>): String = """
-        <html>
-          <body>
-            <script>
-              if (window.opener) {
-                window.opener.postMessage({
-                  type: '$type',
-                  tokens: ${json.writeValueAsString(tokens)},
-                  userInfo: ${json.writeValueAsString(userInfo)}
-                }, '*');
-                window.close();
-              } else {
-                window.location.href = '/';
-              }
-            </script>
-            <p>Authentication successful. You can close this window.</p>
-          </body>
-        </html>
-    """.trimIndent()
-
-    /** Returns the tokens to the Android app through its deep link. */
-    private fun androidCallbackPage(
-        provider: String,
-        tokens: Map<String, Any>,
-        userInfo: Map<String, Any>,
-        state: String
-    ): String {
-        val payload = java.net.URLEncoder.encode(
-            json.writeValueAsString(mapOf("tokens" to tokens, "userInfo" to userInfo)),
-            Charsets.UTF_8
-        )
-        // State round-trips so the app can verify the reply belongs to its
-        // request (M-2). The charset is validated upstream — URL-safe.
-        val deepLink = "${OAuthService.ANDROID_DEEP_LINK}?provider=$provider&state=$state&payload=$payload"
-        // JSON-encode the link for the inline script, exactly like the old page.
-        val deepLinkJs = json.writeValueAsString(deepLink)
-        return """
-        <html>
-          <head><meta http-equiv="refresh" content="0;url=$deepLink"></head>
-          <body style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;background:#0f172a;color:white;text-align:center;">
-            <div>
-              <h2>Authentication successful!</h2>
-              <p>Opening the GNmail app…</p>
-              <p><a href="$deepLink" style="color:#60a5fa;">Tap here if the app doesn't open</a></p>
-            </div>
-            <script>window.location.href = $deepLinkJs;</script>
-          </body>
-        </html>
-        """.trimIndent()
     }
 }

@@ -6,13 +6,16 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.http.MediaType
 import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.delete
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.post
 
 /**
- * Contract tests for the public mail proxy. They need no credentials and no
- * network: they pin the routes, status codes and JSON shapes the web and
- * Android clients depend on.
+ * Contract + access tests for the mail API. No credentials, no network.
+ *
+ * The core guarantee: every route that touches a mailbox, the AI provider or
+ * an outbound connection refuses anonymous callers. Only the OAuth status
+ * probe and the provider callbacks are public.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -22,7 +25,7 @@ class MailControllerTest {
     private lateinit var mockMvc: MockMvc
 
     @Test
-    fun `auth status reports booleans not secrets`() {
+    fun `auth status is public and reports booleans only`() {
         mockMvc.get("/api/auth/status")
             .andExpect {
                 status { isOk() }
@@ -32,56 +35,37 @@ class MailControllerTest {
     }
 
     @Test
-    fun `google auth url fails closed without credentials`() {
-        mockMvc.get("/api/auth/google/url")
-            .andExpect {
-                status { isInternalServerError() }
-                jsonPath("$.error") { exists() }
+    fun `mail routes refuse anonymous callers`() {
+        for (path in listOf(
+            "/api/send-email", "/api/fetch-emails", "/api/list-folders",
+            "/api/fetch-message-body", "/api/update-flags", "/api/ai/assist",
+            "/api/test-connection", "/api/accounts", "/api/auth/complete"
+        )) {
+            mockMvc.post(path) {
+                contentType = MediaType.APPLICATION_JSON
+                content = """{"accountId":"x","task":"summarize","config":{"host":"127.0.0.1","port":993}}"""
+            }.andExpect {
+                status { isUnauthorized() }
+                jsonPath("$.error") { value("Missing Authorization bearer token") }
             }
-    }
-
-    @Test
-    fun `unknown AI task is rejected`() {
-        mockMvc.post("/api/ai/assist") {
-            contentType = MediaType.APPLICATION_JSON
-            content = """{"task":"teleport","subject":"hi","body":"there"}"""
-        }.andExpect {
-            status { isBadRequest() }
-            jsonPath("$.error") { value("Unknown AI task") }
         }
     }
 
     @Test
-    fun `AI assist reports unconfigured backend`() {
-        // No MODEL_API_KEY / GEMINI_API_KEY in test env → 501, like the old proxy.
-        mockMvc.post("/api/ai/assist") {
-            contentType = MediaType.APPLICATION_JSON
-            content = """{"task":"summarize","subject":"hi","body":"there"}"""
-        }.andExpect {
-            status { isEqualTo(501) }
-            jsonPath("$.success") { doesNotExist() }
-        }
+    fun `account deletion and OAuth URLs refuse anonymous callers`() {
+        mockMvc.delete("/api/accounts/abc").andExpect { status { isUnauthorized() } }
+        mockMvc.get("/api/auth/google/url").andExpect { status { isUnauthorized() } }
+        mockMvc.get("/api/auth/microsoft/url").andExpect { status { isUnauthorized() } }
     }
 
     @Test
-    fun `send-email requires configuration and mail options`() {
-        mockMvc.post("/api/send-email") {
-            contentType = MediaType.APPLICATION_JSON
-            content = """{}"""
-        }.andExpect {
-            status { isBadRequest() }
-            jsonPath("$.error") { value("Missing configuration or mail options") }
-        }
-    }
-
-    @Test
-    fun `fetch-emails requires IMAP configuration`() {
-        mockMvc.post("/api/fetch-emails") {
-            contentType = MediaType.APPLICATION_JSON
-            content = """{"folder":"INBOX"}"""
-        }.andExpect {
-            status { isBadRequest() }
-            jsonPath("$.error") { value("Missing IMAP configuration") }
-        }
+    fun `OAuth callback without a valid state stores nothing and leaks nothing`() {
+        mockMvc.get("/api/auth/google/callback?code=abc&state=forged")
+            .andExpect {
+                status { isOk() }
+                content { string(org.hamcrest.Matchers.containsString("expired")) }
+                content { string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("'*'"))) }
+                header { string("Cache-Control", "no-store") }
+            }
     }
 }

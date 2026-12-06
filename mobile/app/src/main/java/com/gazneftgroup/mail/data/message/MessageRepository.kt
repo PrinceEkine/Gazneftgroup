@@ -24,6 +24,8 @@ import com.gazneftgroup.mail.domain.model.QueuedEmail
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import javax.inject.Inject
@@ -36,6 +38,12 @@ class MessageRepository @Inject constructor(
     private val accountRepository: AccountRepository,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+
+    private val outboxMutex = Mutex()
+
+    private companion object {
+        const val MAX_AUTO_ATTEMPTS = 10
+    }
 
     @OptIn(ExperimentalPagingApi::class)
     fun pagedMessages(
@@ -97,15 +105,11 @@ class MessageRepository @Inject constructor(
     suspend fun ensureBody(message: EmailMessage): AppResult<Unit> = withContext(ioDispatcher) {
         if (message.body.isNotEmpty()) return@withContext AppResult.Success(Unit)
         runApi {
-            val credentials = requireNotNull(accountRepository.getCredentials(message.accountId))
             val response = api.fetchMessageBody(
                 FetchMessageBodyRequest(
-                    imapConfig = credentials.imap,
+                    accountId = message.accountId,
                     uid = message.uid,
                     folder = message.folder.wireName,
-                    authType = credentials.authType,
-                    accessToken = credentials.accessToken,
-                    refreshToken = credentials.refreshToken,
                 )
             )
             check(response.success) { response.error ?: "Body fetch failed" }
@@ -126,17 +130,13 @@ class MessageRepository @Inject constructor(
         withContext(ioDispatcher) {
             db.messageDao().updateReadState(message.id, isRead)
             val result = runApi {
-                val credentials = requireNotNull(accountRepository.getCredentials(message.accountId))
                 val response = api.updateFlags(
                     UpdateFlagsRequest(
-                        imapConfig = credentials.imap,
+                        accountId = message.accountId,
                         uid = message.uid,
                         flags = listOf("\\Seen"),
                         action = if (isRead) "add" else "remove",
                         folder = message.folder.wireName,
-                        authType = credentials.authType,
-                        accessToken = credentials.accessToken,
-                        refreshToken = credentials.refreshToken,
                     )
                 )
                 check(response.success) { response.error ?: "Flag update failed" }
@@ -147,22 +147,26 @@ class MessageRepository @Inject constructor(
             result
         }
 
-    suspend fun send(email: OutgoingEmail): AppResult<String> = withContext(ioDispatcher) {
+    /**
+     * Sends one message. [idempotencyKey] makes retries safe: the server
+     * records each key and refuses to send the same one twice, so a send
+     * whose response was lost can be retried without a duplicate email.
+     */
+    suspend fun send(
+        email: OutgoingEmail,
+        idempotencyKey: String = java.util.UUID.randomUUID().toString(),
+    ): AppResult<String> = withContext(ioDispatcher) {
         runApi {
-            val credentials = requireNotNull(accountRepository.getCredentials(email.accountId))
             val response = api.sendEmail(
                 SendEmailRequest(
-                    smtpConfig = credentials.smtp,
+                    accountId = email.accountId,
+                    idempotencyKey = idempotencyKey,
                     mailOptions = MailOptionsDto(
-                        from = credentials.fromAddress,
                         to = email.to,
                         subject = email.subject,
                         html = email.body,
                         replyTo = email.replyTo,
                     ),
-                    authType = credentials.authType,
-                    accessToken = credentials.accessToken,
-                    refreshToken = credentials.refreshToken,
                 )
             )
             check(response.success) { response.error ?: "Send failed" }
@@ -180,7 +184,7 @@ class MessageRepository @Inject constructor(
     fun observeOutboxCount(accountId: String): Flow<Int> =
         db.outboxDao().observeCount(accountId)
 
-    suspend fun enqueue(email: OutgoingEmail, error: String?): Long =
+    suspend fun enqueue(email: OutgoingEmail, error: String?, clientKey: String? = null): Long =
         withContext(ioDispatcher) {
             db.outboxDao().insert(
                 OutboxEntity(
@@ -192,6 +196,7 @@ class MessageRepository @Inject constructor(
                     lastError = error,
                     attempts = 0,
                     replyTo = email.replyTo,
+                    clientKey = clientKey,
                 )
             )
         }
@@ -202,22 +207,16 @@ class MessageRepository @Inject constructor(
 
     /** Sends one queued message; dequeues on success, records the error otherwise. */
     suspend fun retryQueued(id: Long): AppResult<String> = withContext(ioDispatcher) {
+        outboxMutex.withLock {
         val entry = db.outboxDao().all().firstOrNull { it.id == id }
-            ?: return@withContext AppResult.Error(AppError.UNKNOWN)
-        val result = send(
-            OutgoingEmail(
-                accountId = entry.accountId,
-                to = entry.to,
-                subject = entry.subject,
-                body = entry.body,
-                replyTo = entry.replyTo,
-            )
-        )
+            ?: return@withLock AppResult.Error(AppError.UNKNOWN)
+        val result = send(entry.toOutgoing(), entry.sendKey())
         when (result) {
             is AppResult.Success -> db.outboxDao().delete(id)
             is AppResult.Error -> db.outboxDao().recordFailure(id, result.error.userMessage)
         }
         result
+        }
     }
 
     /**
@@ -225,17 +224,16 @@ class MessageRepository @Inject constructor(
      * @return number of messages that still failed.
      */
     suspend fun flushOutbox(): Int = withContext(ioDispatcher) {
+        // One sender at a time: the worker and a user's "Retry" tap must never
+        // send the same entry concurrently.
+        outboxMutex.withLock {
         var failures = 0
         for (entry in db.outboxDao().all()) {
-            val result = send(
-                OutgoingEmail(
-                    accountId = entry.accountId,
-                    to = entry.to,
-                    subject = entry.subject,
-                    body = entry.body,
-                    replyTo = entry.replyTo,
-                )
-            )
+            // Stop retrying on its own after MAX_AUTO_ATTEMPTS; the entry stays
+            // in the Outbox with its error for the user to retry or discard.
+            // Not counted as a failure, so the worker doesn't back off forever on it.
+            if (entry.attempts >= MAX_AUTO_ATTEMPTS) continue
+            val result = send(entry.toOutgoing(), entry.sendKey())
             when (result) {
                 is AppResult.Success -> db.outboxDao().delete(entry.id)
                 is AppResult.Error -> {
@@ -245,7 +243,19 @@ class MessageRepository @Inject constructor(
             }
         }
         failures
+        }
     }
+
+    private fun OutboxEntity.toOutgoing() = OutgoingEmail(
+        accountId = accountId,
+        to = to,
+        subject = subject,
+        body = body,
+        replyTo = replyTo,
+    )
+
+    /** Stable per entry: legacy rows without a stored key derive one from id + createdAt. */
+    private fun OutboxEntity.sendKey(): String = clientKey ?: "outbox-$id-$createdAt"
 
     private fun OutboxEntity.toQueued() = QueuedEmail(
         id = id,

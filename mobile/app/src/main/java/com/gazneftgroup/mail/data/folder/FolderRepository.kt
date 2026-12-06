@@ -29,13 +29,9 @@ class FolderRepository @Inject constructor(
     suspend fun listExtraFolders(accountId: String): AppResult<List<MailFolder>> =
         withContext(ioDispatcher) {
             runApi {
-                val credentials = requireNotNull(accountRepository.getCredentials(accountId))
                 val response = api.listFolders(
                     ListFoldersRequest(
-                        imapConfig = credentials.imap,
-                        authType = credentials.authType,
-                        accessToken = credentials.accessToken,
-                        refreshToken = credentials.refreshToken,
+                        accountId = accountId,
                     )
                 )
                 check(response.success) { response.error ?: "Folder list failed" }

@@ -1,6 +1,7 @@
 package com.gazneftgroup.backend.admin
 
-import com.gazneftgroup.backend.config.AdminAuthFilter
+import com.gazneftgroup.backend.config.AdminEndpoint
+import com.gazneftgroup.backend.config.AuthAttributes
 import com.gazneftgroup.backend.config.FirebaseProvider
 import com.google.firebase.auth.AuthErrorCode
 import com.google.firebase.auth.FirebaseAuthException
@@ -20,14 +21,16 @@ import org.springframework.web.bind.annotation.RestController
 import java.time.Instant
 
 /**
- * Staff user management. All routes sit behind [AdminAuthFilter].
+ * Staff user management. All routes sit behind [com.gazneftgroup.backend.config.AuthInterceptor].
  * Responses mirror the old Express shapes so the dashboard works unchanged.
  */
+@AdminEndpoint
 @RestController
 @RequestMapping("/api/users")
 class UsersController(
     private val firebase: FirebaseProvider,
-    private val audit: AuditService
+    private val audit: AuditService,
+    private val mailserver: MailServerClient
 ) {
 
     private val log = LoggerFactory.getLogger(javaClass)
@@ -124,8 +127,8 @@ class UsersController(
     @PostMapping("/{uid}/disable")
     fun disableUser(
         @PathVariable uid: String,
-        @RequestAttribute(AdminAuthFilter.ATTR_ADMIN_UID) adminUid: String,
-        @RequestAttribute(AdminAuthFilter.ATTR_ADMIN_EMAIL) adminEmail: String?,
+        @RequestAttribute(AuthAttributes.ADMIN_UID) adminUid: String,
+        @RequestAttribute(AuthAttributes.ADMIN_EMAIL) adminEmail: String?,
         request: HttpServletRequest
     ): ResponseEntity<Any> = try {
         firebase.auth().updateUser(UserRecord.UpdateRequest(uid).setDisabled(true))
@@ -142,8 +145,8 @@ class UsersController(
     @PostMapping("/{uid}/enable")
     fun enableUser(
         @PathVariable uid: String,
-        @RequestAttribute(AdminAuthFilter.ATTR_ADMIN_UID) adminUid: String,
-        @RequestAttribute(AdminAuthFilter.ATTR_ADMIN_EMAIL) adminEmail: String?,
+        @RequestAttribute(AuthAttributes.ADMIN_UID) adminUid: String,
+        @RequestAttribute(AuthAttributes.ADMIN_EMAIL) adminEmail: String?,
         request: HttpServletRequest
     ): ResponseEntity<Any> = try {
         firebase.auth().updateUser(UserRecord.UpdateRequest(uid).setDisabled(false))
@@ -159,8 +162,8 @@ class UsersController(
     fun setAdmin(
         @PathVariable uid: String,
         @RequestBody body: Map<String, Any?>,
-        @RequestAttribute(AdminAuthFilter.ATTR_ADMIN_UID) adminUid: String,
-        @RequestAttribute(AdminAuthFilter.ATTR_ADMIN_EMAIL) adminEmail: String?,
+        @RequestAttribute(AuthAttributes.ADMIN_UID) adminUid: String,
+        @RequestAttribute(AuthAttributes.ADMIN_EMAIL) adminEmail: String?,
         request: HttpServletRequest
     ): ResponseEntity<Any> {
         val admin = body["admin"] as? Boolean
@@ -189,8 +192,8 @@ class UsersController(
     @DeleteMapping("/{uid}")
     fun deleteUser(
         @PathVariable uid: String,
-        @RequestAttribute(AdminAuthFilter.ATTR_ADMIN_UID) adminUid: String,
-        @RequestAttribute(AdminAuthFilter.ATTR_ADMIN_EMAIL) adminEmail: String?,
+        @RequestAttribute(AuthAttributes.ADMIN_UID) adminUid: String,
+        @RequestAttribute(AuthAttributes.ADMIN_EMAIL) adminEmail: String?,
         request: HttpServletRequest
     ): ResponseEntity<Any> {
         if (uid == adminUid) {
@@ -202,7 +205,22 @@ class UsersController(
             } catch (e: FirebaseAuthException) {
                 if (e.authErrorCode != AuthErrorCode.USER_NOT_FOUND) throw e
             }
-            firebase.db().recursiveDelete(firebase.db().collection("users").document(uid)).get()
+            val db = firebase.db()
+            db.recursiveDelete(db.collection("users").document(uid)).get()
+            // Data that lives outside /users/{uid}: shared drafts, pending
+            // OAuth attempts, and any native @gnmail mailbox + its handle.
+            for (doc in db.collection("sharedDrafts").whereEqualTo("ownerUid", uid).get().get().documents) {
+                doc.reference.delete().get()
+            }
+            for (collection in listOf("oauthStates", "oauthPending")) {
+                for (doc in db.collection(collection).whereEqualTo("uid", uid).get().get().documents) {
+                    doc.reference.delete().get()
+                }
+            }
+            for (doc in db.collection("gnmailHandles").whereEqualTo("uid", uid).get().get().documents) {
+                if (mailserver.isConfigured()) runCatching { mailserver.deleteMailbox(doc.id) }
+                doc.reference.delete().get()
+            }
             audit.audit(adminUid, adminEmail, request.remoteAddr, "user.delete", uid)
             ResponseEntity.ok(mapOf("success" to true))
         } catch (e: Exception) {

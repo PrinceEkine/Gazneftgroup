@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { apiUrl } from '../lib/apiBase';
+import { apiFetch } from '../lib/apiBase';
 import DOMPurify from 'dompurify';
 import { X, Send, Paperclip, Image, Smile, MoreHorizontal, Trash2, ChevronDown, FileText, Save, Loader2, Mail, Share2, ShieldCheck, AlertTriangle, CheckCircle2, Bold, Italic, Underline, List, ListOrdered, Link as LinkIcon, Code, Sparkles, Clock } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -367,21 +367,12 @@ export default function ComposeModal({ accounts, onClose, user, initialDraft }) 
         setIsSending(true);
         setStatus(null);
         try {
-            const response = await fetch(apiUrl('/api/send-email'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    smtpConfig: {
-                        host: selectedAccount.smtpHost,
-                        port: selectedAccount.smtpPort,
-                        user: selectedAccount.email,
-                        pass: selectedAccount.password
-                    },
-                    authType: selectedAccount.authType,
-                    accessToken: selectedAccount.accessToken,
-                    refreshToken: selectedAccount.refreshToken,
+            // The server sends From the account's own address and loads its
+            // credentials itself; only the message travels from here.
+            const data = await apiFetch('/api/send-email', {
+                body: {
+                    accountId: selectedAccount.id,
                     mailOptions: {
-                        from: `"${selectedAccount.label}" <${selectedAccount.email}>`,
                         to: finalRecipients.join(', '),
                         replyTo: replyTo || undefined,
                         subject,
@@ -393,18 +384,8 @@ export default function ComposeModal({ accounts, onClose, user, initialDraft }) 
                             contentType: att.file.type
                         }))
                     }
-                })
+                },
             });
-            const contentType = response.headers.get("content-type");
-            if (!contentType || !contentType.includes("application/json")) {
-                const text = await response.text();
-                console.error("Non-JSON response:", text);
-                if (response.status === 413) {
-                    throw new Error("File too large. The platform (AI Studio or Netlify) has a limit on attachment size (usually 10-20MB). Please share larger files via a link.");
-                }
-                throw new Error(`Server error (${response.status}). Ensure the backend is running.`);
-            }
-            const data = await response.json();
             if (data.success) {
                 // Delete draft if it exists
                 if (draftId) {

@@ -3,8 +3,8 @@ package com.gazneftgroup.backend.mail
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 
 /**
- * Mail-proxy DTOs. Field names mirror the JSON the web, Android and scheduler
- * clients already send — renaming anything here breaks a client.
+ * Mail-proxy DTOs. Clients send `accountId`; the config/token fields are
+ * filled in server-side from the credential vault (client values are ignored).
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class SmtpConfig(
@@ -36,6 +36,13 @@ data class MailOptions(
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class SendEmailRequest(
+    /** The caller's mailbox. The server loads its settings and secrets itself. */
+    val accountId: String? = null,
+    /**
+     * Optional client-chosen key (8–100 chars, [A-Za-z0-9_-]). The same key is
+     * never sent twice, so a client may retry after a lost response safely.
+     */
+    val idempotencyKey: String? = null,
     val smtpConfig: SmtpConfig? = null,
     val mailOptions: MailOptions? = null,
     val authType: String? = null,
@@ -53,6 +60,8 @@ data class ImapConfig(
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class FetchEmailsRequest(
+    /** The caller's mailbox. The server loads its settings and secrets itself. */
+    val accountId: String? = null,
     val imapConfig: ImapConfig? = null,
     val folder: String = "INBOX",
     val limit: Int = 20,
@@ -63,6 +72,8 @@ data class FetchEmailsRequest(
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class ListFoldersRequest(
+    /** The caller's mailbox. The server loads its settings and secrets itself. */
+    val accountId: String? = null,
     val imapConfig: ImapConfig? = null,
     val authType: String? = null,
     val accessToken: String? = null,
@@ -71,6 +82,8 @@ data class ListFoldersRequest(
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class FetchMessageBodyRequest(
+    /** The caller's mailbox. The server loads its settings and secrets itself. */
+    val accountId: String? = null,
     val imapConfig: ImapConfig? = null,
     val uid: Long = 0,
     val folder: String = "INBOX",
@@ -81,6 +94,8 @@ data class FetchMessageBodyRequest(
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class UpdateFlagsRequest(
+    /** The caller's mailbox. The server loads its settings and secrets itself. */
+    val accountId: String? = null,
     val imapConfig: ImapConfig? = null,
     val uid: Long = 0,
     val folder: String = "INBOX",

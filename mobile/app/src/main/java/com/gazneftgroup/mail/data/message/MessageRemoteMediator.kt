@@ -64,17 +64,11 @@ class MessageRemoteMediator(
         }
 
         return try {
-            val credentials = accountRepository.getCredentials(accountId)
-                ?: return MediatorResult.Error(IllegalStateException("Account $accountId not found"))
-
             val response = api.fetchEmails(
                 FetchEmailsRequest(
-                    imapConfig = credentials.imap,
+                    accountId = accountId,
                     folder = folder,
                     limit = targetCount,
-                    authType = credentials.authType,
-                    accessToken = credentials.accessToken,
-                    refreshToken = credentials.refreshToken,
                 )
             )
             if (!response.success) {

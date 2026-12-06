@@ -34,6 +34,20 @@ class AppConfig {
     val webOrigins: List<String> =
         getenv("WEB_ORIGINS", "http://localhost:5173").split(",").map { it.trim() }
 
+    /**
+     * Base64 of 32 random bytes (AES-256). Encrypts every stored mailbox
+     * password and OAuth token. Generate once (`openssl rand -base64 32`),
+     * keep it in the host's secret store, never rotate it without re-encrypting.
+     */
+    val credentialsEncryptionKey: String? = getenvOrNull("CREDENTIALS_ENCRYPTION_KEY")
+
+    /**
+     * SSRF guard override: mail hosts that resolve to loopback/private ranges
+     * are refused unless this is true (local dev, or a self-hosted mail server
+     * on a private network).
+     */
+    val allowPrivateMailHosts: Boolean = getenv("ALLOW_PRIVATE_MAIL_HOSTS", "false").toBoolean()
+
     val firestoreDatabaseId: String =
         getenv("FIRESTORE_DATABASE_ID", "ai-studio-8d1e68ad-6f15-40e6-9245-d509752bfc2d")
     val firebaseServiceAccountJson: String? = getenvOrNull("FIREBASE_SERVICE_ACCOUNT_JSON")

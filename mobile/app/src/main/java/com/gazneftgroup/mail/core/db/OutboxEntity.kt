@@ -27,6 +27,8 @@ data class OutboxEntity(
     val lastError: String? = null, // why the last attempt failed, if any
     val attempts: Int = 0,
     val replyTo: String? = null,
+    /** Idempotency key sent with every attempt, so retries can't duplicate a delivered send. */
+    val clientKey: String? = null,
 )
 
 @Dao

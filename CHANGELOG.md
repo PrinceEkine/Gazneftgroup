@@ -3,6 +3,52 @@
 One entry per shipped change a teammate would need to know about. Newest first.
 Group by surface: **web**, **android**, **admin**, **infra**, **docs**.
 
+## 2026-12-07 — security remediation (deploy backend, rules, web and Android together)
+
+- **infra**: Every mail, AI and account route now requires a Firebase ID
+  token. Access is decided by `AuthInterceptor` on the resolved controller
+  method (default deny), replacing the URL-prefix filter that encoded paths
+  (`/api/%75sers`) could slip past. Revocation is checked for all users.
+- **infra**: Mailbox credentials moved server-side. Clients send only an
+  `accountId`; the backend checks ownership and loads settings + secrets from
+  an AES-256-GCM vault (`users/{uid}/accounts/{id}/private/credentials`,
+  closed to clients). New `POST /api/accounts` (tests IMAP+SMTP, then stores
+  encrypted) and `DELETE /api/accounts/{id}`. Legacy plaintext fields migrate
+  on first use or via `--migrate-credentials`. Needs `CREDENTIALS_ENCRYPTION_KEY`.
+- **infra**: OAuth rebuilt: server-issued single-use `state` bound to the
+  user; the callback parks tokens encrypted and returns a claim code that only
+  the same signed-in user can redeem (`POST /api/auth/complete`). No tokens
+  reach a browser or app; the popup posts to the exact web origin, never `'*'`.
+- **infra**: SSRF guard on mail hosts (public addresses, mail ports only);
+  STARTTLS required and certificate host checked; no silent INBOX fallback;
+  From is always the account's own address; per-user limits on AI (30/min)
+  and connection tests (10/min); `send-email` idempotency keys.
+- **infra**: Scheduler claims each draft in a transaction before sending
+  (no double sends across replicas), queries due drafts by time (no
+  starvation), and parks interrupted sends instead of resending. Needs the
+  composite index in `firestore.indexes.json`.
+- **infra**: Firestore rules: clients can no longer create accounts or write
+  secrets; `private/` and backend collections closed; `fcmTokens` allowed;
+  drafts can't be set to `sending`; `sharedDrafts` can't be listed.
+- **infra**: `render.yaml` lists every required secret and no longer forces
+  the `(default)` database; stale `public/_redirects` proxy removed.
+- **admin**: User erasure also removes shared drafts, OAuth leftovers and
+  native mailboxes; deprovision destroys stored credentials; audit IPs are
+  the real client (`forward-headers-strategy`).
+- **web**: All API calls go through `apiFetch` (ID token + `accountId`).
+  Removed the browser Gemini fallback and the `GEMINI_API_KEY` `define` (key
+  no longer in the bundle). AI runs only on tap: no background priority
+  scan, no automatic smart replies (new "Suggest replies" button). Fixed
+  mark-as-read sending a non-numeric UID. Draft sharing uses the named
+  database. Accounts listener unsubscribes on sign-out.
+- **android**: API contract moved to `accountId`; accounts added/removed via
+  the backend; OAuth deep link carries a claim code redeemed by the app.
+  Outbox: one sender at a time (mutex), per-message idempotency key (Room
+  v3→v4 migration), auto-retry capped at 10. Push: token registered after
+  sign-in in the named database and removed on sign-out; notification
+  permission requested on Android 13+. Backup and device-transfer exclusions
+  (`dataExtractionRules`).
+
 ## 2026-12-04
 
 - **infra**: Backend ported from Node/Express to Kotlin + Spring Boot

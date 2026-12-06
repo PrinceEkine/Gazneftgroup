@@ -1,9 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { apiUrl } from '../lib/apiBase';
+import { apiUrl, apiFetch, API_ORIGIN } from '../lib/apiBase';
 import { X, Plus, Trash2, Shield, Mail, Key, CheckCircle2, AlertCircle, RefreshCw, Chrome } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { db } from '../lib/firebase';
-import { collection, addDoc, deleteDoc, doc } from 'firebase/firestore';
 import { cn } from '../lib/utils';
 import { Logo } from './Logo';
 export default function AccountManager({ accounts, onClose, user }) {
@@ -24,17 +22,32 @@ export default function AccountManager({ accounts, onClose, user }) {
     // probe is unreachable, both buttons stay enabled (current behavior).
     const [oauthStatus, setOauthStatus] = useState({ google: true, microsoft: true });
     useEffect(() => {
-        const handleMessage = (event) => {
-            // Only our own OAuth popup (same origin) may deliver tokens.
-            if (event.origin !== window.location.origin)
+        // The OAuth popup is served by the backend and stores the tokens
+        // server-side; it only tells us which account was linked. Accept that
+        // message solely from the backend's exact origin. The new account
+        // appears by itself through the Firestore accounts listener.
+        const handleMessage = async (event) => {
+            if (event.origin !== API_ORIGIN || event.data?.type !== 'GNMAIL_OAUTH_RESULT')
                 return;
-            if (event.data?.type === 'GOOGLE_AUTH_SUCCESS') {
-                const { tokens, userInfo } = event.data;
-                handleGoogleAuthSuccess(tokens, userInfo);
+            if (!event.data.ok) {
+                setIsSaving(false);
+                setStatus({ type: 'error', message: event.data.error || 'Could not connect that mailbox.' });
+                return;
             }
-            else if (event.data?.type === 'MICROSOFT_AUTH_SUCCESS') {
-                const { tokens, userInfo } = event.data;
-                handleMicrosoftAuthSuccess(tokens, userInfo);
+            // Redeem the single-use claim code as the signed-in user. The
+            // server links the mailbox only if this is the same user who
+            // started the flow.
+            setIsSaving(true);
+            try {
+                const { email } = await apiFetch('/api/auth/complete', { body: { code: event.data.code } });
+                setStatus({ type: 'success', message: `Connected ${email}.` });
+                setTimeout(() => { setIsAdding(false); setStatus(null); }, 2000);
+            }
+            catch (error) {
+                setStatus({ type: 'error', message: error.message || 'Could not connect that mailbox.' });
+            }
+            finally {
+                setIsSaving(false);
             }
         };
         window.addEventListener('message', handleMessage);
@@ -47,138 +60,32 @@ export default function AccountManager({ accounts, onClose, user }) {
             .catch(() => { });
         return () => window.removeEventListener('message', handleMessage);
     }, []);
-    const handleGoogleAuthSuccess = async (tokens, userInfo) => {
-        setIsSaving(true);
-        setStatus(null);
-        try {
-            const accountsRef = collection(db, 'users', user.uid, 'accounts');
-            await addDoc(accountsRef, {
-                ownerUid: user.uid,
-                email: userInfo.email,
-                label: `Gmail (${userInfo.name})`,
-                provider: 'gmail',
-                authType: 'oauth2',
-                accessToken: tokens.access_token,
-                refreshToken: tokens.refresh_token,
-                expiryDate: tokens.expiry_date,
-                imapHost: 'imap.gmail.com',
-                imapPort: 993,
-                smtpHost: 'smtp.gmail.com',
-                smtpPort: 465,
-                color: '#ea4335',
-                createdAt: new Date().toISOString()
-            });
-            setStatus({ type: 'success', message: "Google account connected successfully!" });
-            setTimeout(() => {
-                setIsAdding(false);
-                setStatus(null);
-            }, 2000);
-        }
-        catch (error) {
-            console.error("Failed to add Google account", error);
-            setStatus({ type: 'error', message: "Failed to connect Google account: " + error.message });
-        }
-        finally {
-            setIsSaving(false);
-        }
-    };
-    const handleMicrosoftAuthSuccess = async (tokens, userInfo) => {
-        setIsSaving(true);
-        setStatus(null);
-        try {
-            const accountsRef = collection(db, 'users', user.uid, 'accounts');
-            await addDoc(accountsRef, {
-                ownerUid: user.uid,
-                email: userInfo.email,
-                label: `Outlook (${userInfo.name})`,
-                provider: 'outlook',
-                authType: 'oauth2',
-                accessToken: tokens.access_token,
-                refreshToken: tokens.refresh_token,
-                expiryDate: Date.now() + (tokens.expires_in * 1000),
-                imapHost: 'outlook.office365.com',
-                imapPort: 993,
-                smtpHost: 'smtp.office365.com',
-                smtpPort: 587,
-                color: '#0078d4',
-                createdAt: new Date().toISOString()
-            });
-            setStatus({ type: 'success', message: "Microsoft account connected successfully!" });
-            setTimeout(() => {
-                setIsAdding(false);
-                setStatus(null);
-            }, 2000);
-        }
-        catch (error) {
-            console.error("Failed to add Microsoft account", error);
-            setStatus({ type: 'error', message: "Failed to connect Microsoft account: " + error.message });
-        }
-        finally {
-            setIsSaving(false);
-        }
-    };
-    const connectWithGoogle = async () => {
-        // Open the window immediately to avoid popup blockers
-        const authWindow = window.open('about:blank', 'google_auth', 'width=600,height=700');
-        if (!authWindow) {
-            setStatus({ type: 'error', message: "Popup blocked! Please allow popups for this site to connect your Google account." });
+    const connectWithProvider = async (provider, label) => {
+        if (accounts.length >= 20) {
+            setStatus({ type: 'error', message: "Maximum 20 accounts allowed." });
             return;
         }
-        authWindow.document.write('<html><body style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;background:#0f172a;color:white;"><div>Connecting to Google...</div></body></html>');
+        // Open the window immediately (inside the click) to avoid popup blockers.
+        const authWindow = window.open('about:blank', `${provider}_auth`, 'width=600,height=700');
+        if (!authWindow) {
+            setStatus({ type: 'error', message: `Popup blocked! Please allow popups for this site to connect your ${label} account.` });
+            return;
+        }
+        authWindow.document.write(`<html><body style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;background:#0f172a;color:white;"><div>Connecting to ${label}...</div></body></html>`);
+        setStatus(null);
         try {
-            const response = await fetch(apiUrl('/api/auth/google/url'));
-            const contentType = response.headers.get("content-type");
-            if (!contentType || !contentType.includes("application/json")) {
-                const text = await response.text();
-                console.error("Server returned non-JSON response:", text.substring(0, 200));
-                authWindow.close();
-                let errorMsg = "Backend error: The server returned an invalid response.";
-                if (text.includes("<!DOCTYPE html>")) {
-                    errorMsg += " (Received HTML instead of JSON. This usually means the API endpoint is not reachable or redirected.)";
-                }
-                else {
-                    errorMsg += " (" + text.substring(0, 50) + "...)";
-                }
-                setStatus({ type: 'error', message: errorMsg });
-                return;
-            }
-            const { url, error } = await response.json();
-            if (error) {
-                authWindow.close();
-                setStatus({ type: 'error', message: "Backend error: " + error });
-                return;
-            }
+            // Authenticated: the server ties the OAuth `state` to this user.
+            const { url } = await apiFetch(`/api/auth/${provider}/url`, { method: 'GET' });
             authWindow.location.href = url;
         }
         catch (error) {
-            console.error("Failed to get Google auth URL", error);
+            console.error(`Failed to get ${label} auth URL`, error);
             authWindow.close();
-            setStatus({ type: 'error', message: "Failed to connect to backend: " + error.message });
+            setStatus({ type: 'error', message: `Failed to connect to ${label}: ${error.message}` });
         }
     };
-    const connectWithMicrosoft = async () => {
-        const authWindow = window.open('about:blank', 'microsoft_auth', 'width=600,height=700');
-        if (!authWindow) {
-            setStatus({ type: 'error', message: "Popup blocked! Please allow popups for this site to connect your Microsoft account." });
-            return;
-        }
-        authWindow.document.write('<html><body style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;background:#0f172a;color:white;"><div>Connecting to Microsoft...</div></body></html>');
-        try {
-            const response = await fetch(apiUrl('/api/auth/microsoft/url'));
-            const { url, error } = await response.json();
-            if (error) {
-                authWindow.close();
-                setStatus({ type: 'error', message: "Backend error: " + error });
-                return;
-            }
-            authWindow.location.href = url;
-        }
-        catch (error) {
-            console.error("Failed to get Microsoft auth URL", error);
-            authWindow.close();
-            setStatus({ type: 'error', message: "Failed to connect to backend: " + error.message });
-        }
-    };
+    const connectWithGoogle = () => connectWithProvider('google', 'Google');
+    const connectWithMicrosoft = () => connectWithProvider('microsoft', 'Microsoft');
     const handleAddAccount = async (e) => {
         e.preventDefault();
         if (accounts.length >= 20) {
@@ -188,11 +95,21 @@ export default function AccountManager({ accounts, onClose, user }) {
         setIsSaving(true);
         setStatus(null);
         try {
-            const accountsRef = collection(db, 'users', user.uid, 'accounts');
-            await addDoc(accountsRef, {
-                ...newAccount,
-                ownerUid: user.uid,
-                createdAt: new Date().toISOString()
+            // Sent once over TLS; the server tests both servers, then stores
+            // the password encrypted. It is never written to Firestore by us
+            // and never readable by any client afterwards.
+            await apiFetch('/api/accounts', {
+                body: {
+                    email: newAccount.email,
+                    label: newAccount.label,
+                    provider: newAccount.provider,
+                    imapHost: newAccount.imapHost,
+                    imapPort: newAccount.imapPort,
+                    smtpHost: newAccount.smtpHost,
+                    smtpPort: newAccount.smtpPort,
+                    password: newAccount.password,
+                    color: newAccount.color,
+                },
             });
             setStatus({ type: 'success', message: "Account saved successfully!" });
             setTimeout(() => {
@@ -211,7 +128,8 @@ export default function AccountManager({ accounts, onClose, user }) {
     };
     const handleDeleteAccount = async (id) => {
         try {
-            await deleteDoc(doc(db, 'users', user.uid, 'accounts', id));
+            // Server-side, so the stored credentials are destroyed too.
+            await apiFetch(`/api/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' });
             setConfirmDelete(null);
             setStatus({ type: 'success', message: "Account removed successfully." });
             setTimeout(() => setStatus(null), 3000);
@@ -225,10 +143,8 @@ export default function AccountManager({ accounts, onClose, user }) {
         setIsTesting(true);
         setTestResult(null);
         try {
-            const response = await fetch(apiUrl('/api/test-connection'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
+            await apiFetch('/api/test-connection', {
+                body: {
                     config: {
                         host: newAccount.imapHost,
                         port: newAccount.imapPort,
@@ -236,19 +152,9 @@ export default function AccountManager({ accounts, onClose, user }) {
                         pass: newAccount.password
                     },
                     type: 'imap'
-                })
+                },
             });
-            const contentType = response.headers.get("content-type");
-            if (!contentType || !contentType.includes("application/json")) {
-                throw new Error("Server returned HTML instead of JSON. Ensure the backend is running.");
-            }
-            const data = await response.json();
-            if (data.success) {
-                setTestResult({ success: true, message: "Connection successful!" });
-            }
-            else {
-                setTestResult({ success: false, message: data.error || "Connection failed" });
-            }
+            setTestResult({ success: true, message: "Connection successful!" });
         }
         catch (error) {
             setTestResult({ success: false, message: error.message });
@@ -318,12 +224,7 @@ export default function AccountManager({ accounts, onClose, user }) {
                     <b>Microsoft sign-in isn't set up on this server yet.</b> Connect Gmail instead, or add your Outlook mailbox manually below.
                   </p>
                 </div>)}
-                <div className="bg-blue-50 dark:bg-blue-900/10 border border-blue-100 dark:border-blue-800/50 p-3 rounded-lg flex items-start gap-3 mt-2">
-                  <Shield size={16} className="text-blue-600 dark:text-blue-400 mt-0.5 shrink-0"/>
-                  <p className="text-[11px] text-blue-700 dark:text-blue-300 leading-relaxed">
-                    <b>Developer Note:</b> If your login expires after 7 days, it's likely because your Google Cloud project is in <b>"Testing"</b> mode. You'll need to remove and re-add the account, or switch your Google project to "Production" status.
-                  </p>
-                </div>
+                
 
                 <div className="relative py-4">
                   <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-slate-200 dark:border-slate-800"></div></div>

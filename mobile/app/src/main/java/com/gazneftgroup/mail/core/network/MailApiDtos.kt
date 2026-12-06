@@ -3,34 +3,17 @@ package com.gazneftgroup.mail.core.network
 import kotlinx.serialization.Serializable
 
 /**
- * Wire types for the Gazneft IMAP/SMTP proxy (server.ts / netlify functions).
- * Field names must stay in lockstep with the Express handlers.
+ * Wire types for the GNmail backend mail API (backend/…/mail/MailDtos.kt).
+ * Requests name a mailbox by `accountId`; the server loads its settings and
+ * credentials itself after checking it belongs to the signed-in user. The app
+ * never holds mailbox passwords or OAuth tokens.
  */
 
 @Serializable
-data class ImapConfigDto(
-    val host: String,
-    val port: Int,
-    val user: String,
-    val pass: String? = null,
-)
-
-@Serializable
-data class SmtpConfigDto(
-    val host: String,
-    val port: Int,
-    val user: String,
-    val pass: String? = null,
-)
-
-@Serializable
 data class FetchEmailsRequest(
-    val imapConfig: ImapConfigDto,
+    val accountId: String,
     val folder: String = "INBOX",
     val limit: Int = 20,
-    val authType: String? = null,        // "password" | "oauth2"
-    val accessToken: String? = null,
-    val refreshToken: String? = null,
 )
 
 @Serializable
@@ -55,12 +38,9 @@ data class FetchEmailsResponse(
 
 @Serializable
 data class FetchMessageBodyRequest(
-    val imapConfig: ImapConfigDto,
+    val accountId: String,
     val uid: Long,
     val folder: String = "INBOX",
-    val authType: String? = null,
-    val accessToken: String? = null,
-    val refreshToken: String? = null,
 )
 
 @Serializable
@@ -83,19 +63,16 @@ data class FetchMessageBodyResponse(
 
 @Serializable
 data class UpdateFlagsRequest(
-    val imapConfig: ImapConfigDto,
+    val accountId: String,
     val uid: Long,
     val flags: List<String>,             // e.g. ["\\Seen"]
     val action: String,                  // "add" | "remove" | "set"
     val folder: String = "INBOX",
-    val authType: String? = null,
-    val accessToken: String? = null,
-    val refreshToken: String? = null,
 )
 
 @Serializable
 data class MailOptionsDto(
-    val from: String,
+    // No `from`: the server always sends as the account's own address.
     val to: String,
     val subject: String,
     val html: String,
@@ -104,11 +81,10 @@ data class MailOptionsDto(
 
 @Serializable
 data class SendEmailRequest(
-    val smtpConfig: SmtpConfigDto,
+    val accountId: String,
+    /** Same key ⇒ the server never sends twice (safe retries). */
+    val idempotencyKey: String? = null,
     val mailOptions: MailOptionsDto,
-    val authType: String? = null,
-    val accessToken: String? = null,
-    val refreshToken: String? = null,
 )
 
 @Serializable
@@ -126,10 +102,7 @@ data class SimpleSuccessResponse(
 
 @Serializable
 data class ListFoldersRequest(
-    val imapConfig: ImapConfigDto,
-    val authType: String? = null,        // "password" | "oauth2"
-    val accessToken: String? = null,
-    val refreshToken: String? = null,
+    val accountId: String,
 )
 
 @Serializable
@@ -167,3 +140,26 @@ data class TestConnectionRequest(
     val config: TestConnectionConfig,
     val type: String,              // "imap" | "smtp"
 )
+
+@Serializable
+data class AddAccountRequest(
+    val email: String,
+    val label: String,
+    val provider: String,
+    val imapHost: String,
+    val imapPort: Int,
+    val smtpHost: String,
+    val smtpPort: Int,
+    val password: String,
+    val color: String,
+)
+
+@Serializable
+data class AddAccountResponse(
+    val success: Boolean = false,
+    val accountId: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class CompleteOAuthRequest(val code: String)

@@ -7,7 +7,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [MessageEntity::class, SyncStateEntity::class, OutboxEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -45,6 +45,13 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `messages` ADD COLUMN `snoozedUntil` INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE `outbox` ADD COLUMN `replyTo` TEXT")
+            }
+        }
+
+        /** v3→v4: per-message idempotency key for outbox sends (no data loss). */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `outbox` ADD COLUMN `clientKey` TEXT")
             }
         }
     }

@@ -65,9 +65,12 @@ cd mobile
 | `MUSE_MODEL` | AI | Muse model (default `muse-spark-1.3`). Standard mode only. |
 | `GEMINI_API_KEY` | AI | Fallback provider when `MODEL_API_KEY` is unset. |
 | `SERVER_PORT` | runtime | HTTP port (default `8080`). |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | admin, scheduler | Whole service-account JSON on one line. Preferred on hosts without file mounts. |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | everything except `/healthz` | Whole service-account JSON on one line. Preferred on hosts without file mounts. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | admin, scheduler | Path to a service-account file. Alternative to the JSON above. |
 | `FIRESTORE_DATABASE_ID` | admin, scheduler | Named Firestore database (default matches `firebase-applet-config.json`). |
+| `CREDENTIALS_ENCRYPTION_KEY` | credential vault | **Required to add mailboxes.** Base64 of 32 random bytes (`openssl rand -base64 32`). Encrypts every stored password and OAuth token (AES-256-GCM). Back it up: losing it forces every user to reconnect. |
+| `WEB_ORIGINS` | CORS, OAuth popup | Comma-separated web app origins (default `http://localhost:5173`). The OAuth popup posts only to the origin that started the flow. |
+| `ALLOW_PRIVATE_MAIL_HOSTS` | SSRF guard | `true` lets accounts use mail servers on private/loopback addresses (local dev, self-hosted). Default `false`. |
 | `ADMIN_WEB_ORIGINS` | CORS | Comma-separated dashboard origins (default `http://localhost:5173`). |
 | `WEB_ORIGINS` | CORS | Comma-separated web-app origins for the mail API (default `http://localhost:5173`). |
 | `MAILSERVER_ADMIN_URL` / `MAILSERVER_ADMIN_TOKEN` | provisioning | Our Stalwart mail server's management API. |
@@ -80,30 +83,40 @@ scheduler logs a warning and skips.
 
 ## Endpoints
 
-Mail proxy (public, stateless):
+Access is enforced by `config/AuthInterceptor.kt` on the resolved controller
+method (not the URL), default-deny. Every route below says what it needs.
 
+**Public** (no token):
+- `GET /healthz` → `{ok}`
 - `GET /api/auth/status` → `{google, microsoft}` capability booleans
-- `GET /api/auth/google/url?platform=` → `{url}` (OAuth consent URL)
-- `GET /api/auth/google/callback?code&state` → HTML (popup postMessage, or `gnmail://` deep link for Android)
-- `GET /api/auth/microsoft/url`, `GET /api/auth/microsoft/callback` (same shape)
-- `POST /api/send-email` → `{success, messageId}`
-- `POST /api/fetch-emails` → `{success, messages[]}` (envelope-only, newest first)
-- `POST /api/list-folders` → `{success, folders[]}` (IMAP LIST + RFC 6154 special-use)
-- `POST /api/fetch-message-body` → `{success, snippet, body, unsubscribe, attachments[]}`
-- `POST /api/update-flags` → `{success}`
-- `POST /api/ai/assist` → `{success, text}` (tasks: summarize, replies, priority, deliverability, write, rephrase, shorten, expand)
-- `POST /api/test-connection` → `{success}`
+- `GET /api/auth/{google|microsoft}/callback?code&state` → HTML. Requires a valid
+  server-issued `state`; parks the tokens encrypted and reports only a
+  single-use claim code (web popup `postMessage` to the exact web origin, or
+  the `gnmail://oauth/callback?status=ok&code=…` deep link).
 
-Admin API (every route needs `Authorization: Bearer <ID token>` with the
-`admin: true` claim; 120 req/min/IP rate limit):
+**Signed-in user** (`Authorization: Bearer <Firebase ID token>`):
+- `GET /api/auth/{google|microsoft}/url?platform=web|android` → `{url}` (mints a state bound to the caller)
+- `POST /api/auth/complete {code}` → `{success, accountId, email}` (only the user who started the flow can redeem)
+- `POST /api/accounts {email, label, provider, imapHost, imapPort, smtpHost, smtpPort, password, color}` → `{success, accountId}` (tests IMAP + SMTP first; stores the password encrypted)
+- `DELETE /api/accounts/{accountId}` → `{success}` (destroys stored credentials too)
+- `POST /api/test-connection {config, type}` → `{success}` (10/min per user)
+- `POST /api/send-email {accountId, idempotencyKey?, mailOptions}` → `{success, messageId}` or `{success, duplicate:true}`; `409` if a previous attempt with that key may have sent
+- `POST /api/fetch-emails {accountId, folder, limit}` → `{success, messages[]}` (envelope-only, newest first)
+- `POST /api/list-folders {accountId}` → `{success, folders[]}`
+- `POST /api/fetch-message-body {accountId, uid, folder}` → `{success, snippet, body, unsubscribe, attachments[]}`
+- `POST /api/update-flags {accountId, uid, folder, flags, action}` → `{success}`
+- `POST /api/ai/assist {task, subject, body, instruction}` → `{success, text}` (30/min per user)
 
-- `GET /healthz` → `{ok: true}` (open, for the host's health check)
+Clients never send hosts, passwords or tokens: the server loads them from the
+credential vault after checking the account belongs to the caller. Unknown or
+foreign `accountId` → `404`. Mail hosts must resolve to public addresses and
+use mail ports (`MailHostGuard`).
+
+**Staff** (token with the `admin: true` claim):
 - `GET /api/users?limit&pageToken`, `GET /api/users/lookup?email=`, `GET /api/users/:uid`
 - `POST /api/users/:uid/disable|enable`, `POST /api/users/:uid/admin`, `DELETE /api/users/:uid`
 - `GET /api/metrics`
 - `POST /api/provision/gnmail`, `DELETE /api/provision/gnmail/:handle`
-
-Every admin mutation is appended to the `adminAuditLog` Firestore collection.
 
 ## Project layout
 
@@ -149,6 +162,23 @@ Covered: context startup, `/api/auth/status` shape, AI-task validation and
 501-without-keys, send/fetch required-field 400s, `/healthz`, and 401s on
 all three protected trees without a token. HTML reports land in
 `build/reports/tests/`.
+
+## Migrating existing accounts
+
+Accounts created before the credential vault kept plaintext `password` /
+`accessToken` / `refreshToken` fields on the account document. They are moved
+into the vault automatically the first time each account is used. To close
+the exposure window at once, run after deploying with
+`CREDENTIALS_ENCRYPTION_KEY` set:
+
+```bash
+java -jar build/libs/*.jar --migrate-credentials
+```
+
+Also deploy `firestore.rules` and `firestore.indexes.json` (`firebase deploy
+--only firestore:rules,firestore:indexes`). The scheduler's due-draft query
+needs the composite index. Optionally add a Firestore TTL policy on the
+`expireAt` field of the `sendKeys` collection group (7-day idempotency keys).
 
 ## First admin
 

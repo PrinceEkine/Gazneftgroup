@@ -1,5 +1,6 @@
 package com.gazneftgroup.backend.admin
 
+import com.gazneftgroup.backend.config.AdminEndpoint
 import com.gazneftgroup.backend.config.FirebaseProvider
 import com.google.cloud.firestore.Query
 import org.slf4j.LoggerFactory
@@ -8,7 +9,8 @@ import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
 
-/** Headline numbers for the dashboard. Behind [com.gazneftgroup.backend.config.AdminAuthFilter]. */
+/** Headline numbers for the dashboard. Behind [com.gazneftgroup.backend.config.AuthInterceptor]. */
+@AdminEndpoint
 @RestController
 @RequestMapping("/api/metrics")
 class MetricsController(private val firebase: FirebaseProvider) {

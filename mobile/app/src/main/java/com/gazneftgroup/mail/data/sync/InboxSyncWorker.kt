@@ -57,15 +57,11 @@ class InboxSyncWorker @AssistedInject constructor(
         var anyFailure = outboxFailures > 0
         for (account in accounts) {
             try {
-                val credentials = accountRepository.getCredentials(account.id) ?: continue
                 val response = api.fetchEmails(
                     FetchEmailsRequest(
-                        imapConfig = credentials.imap,
+                        accountId = account.id,
                         folder = "INBOX",
                         limit = 25,
-                        authType = credentials.authType,
-                        accessToken = credentials.accessToken,
-                        refreshToken = credentials.refreshToken,
                     )
                 )
                 if (!response.success) {

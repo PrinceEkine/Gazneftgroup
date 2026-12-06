@@ -1,4 +1,49 @@
-# Security audit — GNmail (2026-12-04, remediated same day)
+# Security audit — GNmail
+
+## Second remediation (2026-12-07)
+
+An independent review on 2026-12-06 found that the 2026-12-04 audit below
+missed the two root problems — the mail proxy accepted anyone, and mailbox
+passwords and tokens sat in plaintext in Firestore — and that its L-2 fix
+broke web OAuth in production. All of the following are fixed in the working
+tree; none has been verified by running the backend or Android builds yet
+(no JVM dependencies here). **Merge only when `backend.yml` and `android.yml`
+are green.**
+
+| ID | Severity | Finding | Status |
+|---|---|---|---|
+| R-1 | Critical | Mail/AI API unauthenticated: open relay, SSRF, AI bill abuse | Fixed: `AuthInterceptor` + `@UserEndpoint` on every mail/AI/account route |
+| R-2 | Critical | Plaintext mailbox passwords/tokens in Firestore, readable by any client | Fixed: AES-256-GCM vault, client-closed `private/` subcollection, server-side resolution by `accountId`, migration |
+| R-3 | Critical | OAuth tokens posted to any window (`'*'`) | Fixed: tokens never leave the server; popup posts a claim code to the exact origin |
+| R-4 | High | Web OAuth broken by L-2 origin check (callback is cross-origin) | Fixed: client accepts the backend origin (`API_ORIGIN`) |
+| R-5 | High | OAuth "finish my flow" attack (found in this re-audit) | Fixed: claim code redeemable only by the user who started the flow |
+| R-6 | High | Admin gate decided on raw URI; `%75`-style encoding likely bypassed it | Fixed: decided on the mapped handler; regression test added |
+| R-7 | High | Gemini key in the browser bundle; mail sent to AI without asking | Fixed: `define` removed, no browser fallback, AI on tap only |
+| R-8 | High | Scheduler could double-send or starve due drafts | Fixed: transactional claim, time-ordered query, interrupted sends parked |
+| R-9 | High | Android outbox could send twice (worker + retry, lost responses) | Fixed: mutex + server idempotency keys |
+| R-10 | Medium | SSRF / port scanning via user-supplied mail hosts | Fixed: `MailHostGuard` (public IPs, mail ports) |
+| R-11 | Medium | STARTTLS downgrade, no certificate host check | Fixed: `starttls.required`, `ssl.checkserveridentity` |
+| R-12 | Medium | Silent INBOX fallback (wrong folder shown/flagged) | Fixed: error instead of fallback |
+| R-13 | Medium | Password guessing via `test-connection` | Fixed: 10/min per user |
+| R-14 | Medium | Disabled users kept API access up to 1 h | Fixed: revocation checked on every call |
+| R-15 | Medium | Erasure left shared drafts, mailboxes, OAuth data; deprovision orphaned secrets | Fixed |
+| R-16 | Medium | Push token never registered (default DB, no rule, no permission) | Fixed |
+| R-17 | Medium | Android data copied by device-to-device transfer | Fixed: `dataExtractionRules` |
+| R-18 | Low | Web draft sharing used the `(default)` database | Fixed |
+| R-19 | Low | `render.yaml` forced `(default)` DB, omitted required secrets | Fixed |
+| R-20 | Low | Audit/rate-limit IP was the load balancer | Fixed: `forward-headers-strategy: native` |
+
+Still open, by decision:
+- **Age gate is self-declared.** Users write their own `ageBand`; rules can't verify age.
+- **DNS rebinding** can, in theory, steer a mail connection after `MailHostGuard` checked it; mail ports only.
+- **Microsoft refresh-token rotation** isn't persisted; a rotated token is used once and dropped (pre-existing).
+- **Rate limits are per instance**, not shared across replicas.
+- **Tracking pixels** still auto-load (L-3).
+- **Firestore offline cache on Android** may still hold legacy plaintext fields until `--migrate-credentials` runs.
+
+---
+
+## First remediation (2026-12-04)
 
 Static audit of the whole project: web app (`src/`), Android app
 (`mobile/`), Kotlin backend (`backend/`), admin dashboard (`admin/web/`),

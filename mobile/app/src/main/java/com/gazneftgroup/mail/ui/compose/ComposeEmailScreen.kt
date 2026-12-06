@@ -101,6 +101,12 @@ class ComposeEmailViewModel @Inject constructor(
     fun onBodyChanged(value: String) = _uiState.update { it.copy(body = value) }
     fun onReplyToChanged(value: String) = _uiState.update { it.copy(replyTo = value) }
 
+    /**
+     * One idempotency key per composed message, reused if it lands in the
+     * Outbox — so a send whose reply was lost is never delivered twice.
+     */
+    private val sendKey = java.util.UUID.randomUUID().toString()
+
     fun send() {
         val state = _uiState.value
         if (!state.canSend) return
@@ -114,7 +120,7 @@ class ComposeEmailViewModel @Inject constructor(
                 body = state.body.replace("\n", "<br>"),
                 replyTo = state.replyTo.trim().ifBlank { null },
             )
-            when (val result = messageRepository.send(email)) {
+            when (val result = messageRepository.send(email, sendKey)) {
                 is AppResult.Success -> _uiState.update { it.copy(isSending = false, sent = true) }
                 is AppResult.Error -> {
                     // Transport failure (offline / unreachable proxy): queue the
@@ -122,7 +128,7 @@ class ComposeEmailViewModel @Inject constructor(
                     // Auth, validation and server errors stay on screen —
                     // queuing those could duplicate or loop a doomed send.
                     if (result.error == AppError.NETWORK || result.error == AppError.OFFLINE) {
-                        messageRepository.enqueue(email, result.error.userMessage)
+                        messageRepository.enqueue(email, result.error.userMessage, sendKey)
                         _uiState.update { it.copy(isSending = false, queued = true) }
                     } else {
                         _uiState.update {

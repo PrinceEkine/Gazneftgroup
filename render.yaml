@@ -2,6 +2,12 @@
 # Render Dashboard → New → Blueprint → select this repo → Apply.
 # Keep the service name `gnmail-backend` so its URL matches APP_URL below.
 # If the name is taken, update APP_URL to the assigned URL and redeploy.
+#
+# Every `sync: false` entry is a SECRET you paste into the Render dashboard
+# after the first apply. The backend boots without them, but:
+#   - without FIREBASE_SERVICE_ACCOUNT_JSON every mail, admin and scheduler
+#     route answers 503 (it can't verify users or read their mailboxes);
+#   - without CREDENTIALS_ENCRYPTION_KEY no mailbox can be added.
 services:
   - type: web
     name: gnmail-backend
@@ -19,16 +25,37 @@ services:
       # Public URL of THIS backend. Used to build OAuth redirect URIs.
       - key: APP_URL
         value: "https://gnmail-backend.onrender.com"
-      # Lets the Netlify website call the mail API from the browser (CORS).
+      # Browser origins allowed to call the API (CORS). The OAuth popup also
+      # posts its result only to the origin that started the flow.
       - key: WEB_ORIGINS
         value: "https://gazneftgroup.netlify.app"
-      # Named Firestore database (admin routes + scheduler only).
+      - key: ADMIN_WEB_ORIGINS
+        sync: false            # e.g. https://gnmail-admin.netlify.app
+      # Firestore database the web and Android apps use. Must be the SAME id
+      # as VITE_FIRESTORE_DATABASE_ID (web) and FIRESTORE_DATABASE_ID (Android
+      # build). Leaving this unset uses the backend's built-in default.
       - key: FIRESTORE_DATABASE_ID
-        value: "(default)"
-      # Fill in from the Google Cloud OAuth app (APIs & Services →
-      # Credentials → OAuth client ID). The site boots without them, but
-      # Gmail connect stays hidden until they are set.
+        sync: false
+      # Firebase Admin service-account JSON (inline). Required: verifies user
+      # tokens and reads/writes mailbox data.
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      # base64 of 32 random bytes: `openssl rand -base64 32`. Encrypts stored
+      # mailbox passwords and OAuth tokens. Back it up — losing it means every
+      # user must reconnect their mailboxes.
+      - key: CREDENTIALS_ENCRYPTION_KEY
+        sync: false
+      # OAuth apps. Gmail/Outlook one-tap connect stays hidden until set.
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: MICROSOFT_CLIENT_ID
+        sync: false
+      - key: MICROSOFT_CLIENT_SECRET
+        sync: false
+      # AI assist (optional): Meta Muse key, or Gemini as fallback.
+      - key: MODEL_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
         sync: false

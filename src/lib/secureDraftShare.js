@@ -1,5 +1,9 @@
-import { collection, deleteDoc, doc, getDoc, getFirestore, serverTimestamp, setDoc, } from "firebase/firestore";
-import { getAuth } from "firebase/auth";
+// The app's NAMED Firestore database (same one Android uses) — not getFirestore()
+// with no arguments, which is the "(default)" database and broke cross-platform shares.
+import { collection, deleteDoc, doc, getDoc, serverTimestamp, setDoc, } from "firebase/firestore";
+import { auth, db } from "./firebase";
+const getAuth = () => auth;
+const getFirestore = () => db;
 /**
  * PIN-protected draft sharing between GNmail users.
  *

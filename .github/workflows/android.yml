@@ -75,7 +75,7 @@ jobs:
           name: gnmail-debug-apk
           path: mobile/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
       - name: Upload test reports
         if: failure()
@@ -84,6 +84,7 @@ jobs:
           name: unit-test-reports
           path: mobile/app/build/reports/tests/
           if-no-files-found: ignore
+          retention-days: 3
 
   release:
     name: Signed release (tags only)
@@ -151,6 +152,7 @@ jobs:
             mobile/app/build/outputs/apk/release/*.apk
             mobile/app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
+          retention-days: 3
 
       - name: Attach to GitHub release
         uses: softprops/action-gh-release@v2
